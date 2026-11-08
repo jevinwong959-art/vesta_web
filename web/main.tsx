@@ -1,5 +1,5 @@
 import FormModal from "./form-loader";
-import { LoginBrand } from "./login-brand";
+import { Login } from "./login";
 import type { Form, Field } from "./form-types";
 import { PricingNote, displayCurrency, productPrice } from "./pricing";
 import React, { useState, useEffect, useRef } from "react";
@@ -3527,122 +3527,6 @@ function App() {
   );
   return (
     <RecordsLanguage.Provider value={en}>{workspace}</RecordsLanguage.Provider>
-  );
-}
-function Login({
-  onLogin,
-  error,
-}: {
-  onLogin: (v: any) => Promise<void>;
-  error: string;
-}) {
-  const [username, setUsername] = useState(""),
-    [password, setPassword] = useState(""),
-    [resetToken, setResetToken] = useState(
-      new URLSearchParams(location.search).get("reset") || "",
-    ),
-    [localMessage, setLocalMessage] = useState(""),
-    [busy, setBusy] = useState(false);
-  return (
-    <div className="login login-brand-page">
-      <a className="skip-link" href="#login-form">
-        跳转到登录表单
-      </a>
-      <LoginBrand />
-      <section className="login-panel">
-        <div className="login-card" id="login-form" tabIndex={-1}>
-          {resetToken && <h2>设置新密码</h2>}
-          <form
-            aria-label={resetToken ? "设置新密码" : "登录"}
-            aria-busy={busy}
-            onSubmit={async (e) => {
-              e.preventDefault();
-              setBusy(true);
-              if (resetToken) {
-                try {
-                  const r = await fetch("/api/v1/password/reset", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ token: resetToken, password }),
-                  });
-                  const v = await r.json();
-                  if (!r.ok) throw new Error(v.message);
-                  setResetToken("");
-                  history.replaceState(null, "", location.pathname);
-                  setLocalMessage("密码已更新，请用新密码登录。");
-                } catch (e) {
-                  setLocalMessage((e as Error).message);
-                }
-              } else await onLogin({ username, password });
-              setBusy(false);
-            }}
-          >
-            <label>
-              账号
-              <input
-                autoComplete="username"
-                disabled={busy}
-                required
-                value={username}
-                onChange={(e) => setUsername(e.target.value)}
-              />
-            </label>
-            <label>
-              密码
-              <input
-                type="password"
-                disabled={busy}
-                autoComplete={resetToken ? "new-password" : "current-password"}
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-              />
-            </label>
-            {error && (
-              <div className="alert error" role="alert">
-                {error}
-              </div>
-            )}
-            {localMessage && (
-              <div className="notice-box section-gap" role="status">
-                {localMessage}
-              </div>
-            )}
-            <button className="btn primary login-submit" disabled={busy}>
-              {busy
-                ? resetToken
-                  ? "正在保存…"
-                  : "正在验证账号…"
-                : resetToken
-                  ? "保存新密码"
-                  : "登录"}
-              <ArrowUpRight size={18} />
-            </button>
-          </form>
-          {!resetToken && (
-            <button
-              className="link section-gap"
-              disabled={busy}
-              onClick={async () => {
-                try {
-                  const r = await fetch("/api/v1/password/request", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ username }),
-                  });
-                  const v = await r.json();
-                  setLocalMessage(v.message);
-                } catch (e) {
-                  setLocalMessage((e as Error).message);
-                }
-              }}
-            >
-              忘记密码？
-            </button>
-          )}
-        </div>
-      </section>
-    </div>
   );
 }
 function ContractUpload({

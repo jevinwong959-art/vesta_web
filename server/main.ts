@@ -105,6 +105,71 @@ class Api {
   @Get("me") me(@Req() req: Request) {
     return authenticate(req.cookies.vesta_session);
   }
+  @Post("register") async register(@Body() body: unknown, @Req() req: Request) {
+    const key = "register:" + req.ip;
+    const last = attempts.get(key);
+    if (last && Date.now() - last.at < 60000 && last.n >= 10)
+      throw new HttpException("注册尝试过多，请一分钟后重试", 429);
+    attempts.set(key, {
+      n: last && Date.now() - last.at < 60000 ? last.n + 1 : 1,
+      at: last && Date.now() - last.at < 60000 ? last.at : Date.now(),
+    });
+    const v = z
+      .object({
+        username: z
+          .string()
+          .trim()
+          .regex(/^[a-z][a-z0-9_-]{2,39}$/),
+        password: z.string().min(10).max(128),
+        name: z.string().trim().min(1).max(80),
+        company: z.string().trim().min(1).max(120),
+        email: z.email().max(254),
+      })
+      .strict()
+      .parse(body);
+    return transaction(async (db) => {
+      if (
+        (
+          await db.client.query("SELECT id FROM users WHERE username=$1", [
+            v.username,
+          ])
+        ).rowCount
+      )
+        throw new BadRequestException("账号已存在，请更换账号或找回密码");
+      const owner = (
+        await db.client.query(
+          "SELECT id FROM users WHERE active=true AND role IN ('sales','manager','owner') ORDER BY CASE role WHEN 'sales' THEN 0 ELSE 1 END,id LIMIT 1",
+        )
+      ).rows[0];
+      if (!owner)
+        throw new BadRequestException("暂时无法分配客户负责人，请联系管理员");
+      const id = uid("U"),
+        customer = uid("C"),
+        at = new Date().toISOString();
+      await db.put("customers", {
+        id: customer,
+        name: v.company,
+        en: v.company,
+        contact: v.name,
+        email: v.email,
+        country: "",
+        address: "",
+        currency: "CNY",
+        owner: owner.id,
+        since: at.slice(0, 10),
+        createdAt: at,
+        lastFollow: at,
+        tier: "C",
+        tags: ["自主注册"],
+      });
+      await db.client.query(
+        "INSERT INTO users(id,username,name,role,customer,password) VALUES($1,$2,$3,'customer',$4,$5)",
+        [id, v.username, v.name, customer, hashPassword(v.password)],
+      );
+      await db.audit(id, "customer-register", customer);
+      return { message: "客户账号已创建，请登录后完善公司资料。" };
+    });
+  }
   @Post("logout") async logout(@Req() req: Request, @Res() res: Response) {
     await this.writeUser(req);
     await pool.query("DELETE FROM sessions WHERE token=$1", [
@@ -308,7 +373,7 @@ class Api {
     @Body() b: unknown,
     @Req() req: Request,
   ) {
-    const v = z.object({ username: z.string().min(1).max(80) }).parse(b);
+    const v = z.object({ username: z.string().trim().min(1).max(80) }).parse(b);
     const key = "reset:" + req.ip;
     const last = attempts.get(key);
     if (last && Date.now() - last.at < 60000)
@@ -354,6 +419,15 @@ class Api {
     return transaction(async (db) => {
       const r = await db.get("resets", digest(v.token));
       if (!r || r.used || r.expires < Date.now())
+        throw new BadRequestException("恢复链接无效或已过期");
+      if (
+        !(
+          await db.client.query(
+            "SELECT id FROM users WHERE id=$1 AND active=true",
+            [r.user],
+          )
+        ).rowCount
+      )
         throw new BadRequestException("恢复链接无效或已过期");
       await db.client.query("UPDATE users SET password=$1 WHERE id=$2", [
         hashPassword(v.password),

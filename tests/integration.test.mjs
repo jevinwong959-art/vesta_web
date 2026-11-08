@@ -1197,3 +1197,149 @@ test("catalogue USD follows reference FX while manual rates and saved quotations
     for (const r of backup) await put(r.data);
   }
 });
+
+test("self registration creates isolated customers, rejects privilege injection and serializes duplicates", async () => {
+  const body = {
+    username: "self_buyer",
+    password: "LocalCustomer2026!",
+    name: "虚构联系人",
+    company: "虚构注册公司",
+    email: "buyer@registration.example",
+  };
+  await request(
+    null,
+    "register",
+    { ...body, role: "owner", customer: "C001" },
+    400,
+  );
+  await request(null, "register", { ...body, password: "short" }, 400);
+  const responses = await Promise.all(
+    [1, 2].map(() =>
+      fetch(url + "register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    ),
+  );
+  assert.deepEqual(responses.map((r) => r.status).sort(), [201, 400]);
+  const r = await fetch(url + "login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: body.username, password: body.password }),
+  });
+  assert.equal(r.status, 201);
+  users.self = {
+    ...(await r.json()),
+    cookie: r.headers.get("set-cookie").split(";")[0],
+  };
+  assert.equal(users.self.role, "customer");
+  const customers = await request("self", "data/customers");
+  assert.equal(customers.length, 1);
+  assert.equal(customers[0].id, users.self.customer);
+  assert.equal(customers[0].name, body.company);
+  assert.deepEqual(await request("self", "data/orders"), []);
+  await request("self", "users", undefined, 403);
+  await request("self", "data/mails", undefined, 403);
+  await request(null, "register", { ...body, username: "self_second" }, 201);
+  const second = await request(
+    null,
+    "login",
+    { username: "self_second", password: body.password },
+    201,
+  );
+  assert.notEqual(second.customer, users.self.customer);
+  const stored = (
+    await client.query("SELECT password FROM users WHERE username=$1", [
+      body.username,
+    ])
+  ).rows[0];
+  assert.notEqual(stored.password, body.password);
+});
+
+test("recovery rejects expired and disabled credentials and concurrent reuse revokes sessions", async () => {
+  const { digest } = await import("../dist/server/auth.js");
+  const { randomBytes } = await import("node:crypto");
+  async function tokenFor(expires) {
+    const token = randomBytes(32).toString("hex");
+    const record = {
+      id: digest(token),
+      user: users.self.id,
+      expires,
+      used: false,
+    };
+    await client.query(
+      "INSERT INTO records(kind,id,data) VALUES('resets',$1,$2)",
+      [record.id, record],
+    );
+    return token;
+  }
+  const expired = await tokenFor(Date.now() - 1000);
+  await request(
+    null,
+    "password/reset",
+    { token: expired, password: "Replacement2026!" },
+    400,
+  );
+  const disabled = await tokenFor(Date.now() + 60000);
+  await request(
+    "owner",
+    `users/${users.self.id}/active`,
+    { active: false },
+    201,
+  );
+  await request(
+    null,
+    "password/reset",
+    { token: disabled, password: "Replacement2026!" },
+    400,
+  );
+  await request(
+    "owner",
+    `users/${users.self.id}/active`,
+    { active: true },
+    201,
+  );
+  const r = await fetch(url + "login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username: "self_buyer",
+      password: "LocalCustomer2026!",
+    }),
+  });
+  users.self = {
+    ...(await r.json()),
+    cookie: r.headers.get("set-cookie").split(";")[0],
+  };
+  const token = await tokenFor(Date.now() + 60000);
+  const results = await Promise.all(
+    [1, 2].map(() =>
+      fetch(url + "password/reset", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ token, password: "Replacement2026!" }),
+      }),
+    ),
+  );
+  assert.deepEqual(results.map((r) => r.status).sort(), [201, 400]);
+  await request("self", "me", undefined, 401);
+  await request(
+    null,
+    "password/reset",
+    { token: disabled, password: "Replacement2026!" },
+    400,
+  );
+  await request(
+    null,
+    "login",
+    { username: "self_buyer", password: "LocalCustomer2026!" },
+    401,
+  );
+  await request(
+    null,
+    "login",
+    { username: "self_buyer", password: "Replacement2026!" },
+    201,
+  );
+});

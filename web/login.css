@@ -244,3 +244,25 @@
     align-items: flex-start;
   }
 }
+
+@media screen {
+  .login-brand-page .auth-help {
+    display: block;
+    color: var(--brand-muted);
+    font-size: 14px;
+    line-height: 1.65;
+    margin: 8px 0 16px;
+  }
+  .login-brand-page .auth-links {
+    display: flex;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+}
+@media screen {
+  .login-brand-page .skip-link:focus-visible {
+    outline: 3px solid #f1f5ff;
+    outline-offset: 4px;
+  }
+}
