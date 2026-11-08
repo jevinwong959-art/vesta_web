@@ -5,6 +5,7 @@ export function LoginBrand() {
   const id = useId().replace(/:/g, "");
   return (
     <aside className="login-brand-stage" aria-label="VESTA">
+      <span className="brand-wordmark">VESTA</span>
       <div className="brand-signature" data-enter>
         <svg
           className="login-brand-art"
@@ -61,7 +62,6 @@ export function LoginBrand() {
             </g>
           </g>
         </svg>
-        <span className="brand-wordmark">VESTA</span>
       </div>
     </aside>
   );
