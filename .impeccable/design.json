@@ -278,19 +278,24 @@
         "purpose": "加入数量短反馈；prefers-reduced-motion: reduce 时无动画。"
       },
       {
-        "name": "login-brand-prism",
-        "value": "900ms cubic-bezier(0.16, 1, 0.3, 1)",
-        "purpose": "VESTA 立体折光V有限入场；精细鼠标在品牌区驱动CSS透视与反光，85ms时间常数平滑追随，归位后停止计算；减少动态时静态。"
+        "name": "login-brand-enter",
+        "value": "700ms cubic-bezier(.22,1,.36,1)",
+        "purpose": "正向V整体上移8px入场；无鼠标追随/重播。"
       },
       {
-        "name": "login-brand-trace",
-        "value": "1100ms cubic-bezier(0.16, 1, 0.3, 1)",
-        "purpose": "V 轮廓有限描线，字标延迟200ms后描绘800ms；按钮可重播，后台暂停，减少动态使用静态图形。"
+        "name": "login-brand-wordmark",
+        "value": "600ms ease-out 100ms",
+        "purpose": "字标有限淡入，手机200ms；减少动态静止。"
       },
       {
-        "name": "login-brand-edge-light",
-        "value": "1600ms 100ms ease-in-out",
-        "purpose": "边缘光沿V轮廓单次掠过，结束透明；与品牌整体入场构成同一序列，无持续循环。"
+        "name": "login-brand-reflection",
+        "value": "850ms ease-in-out 500ms",
+        "purpose": "一次材质反光，结束透明，手机隐藏；无持续循环。"
+      },
+      {
+        "name": "login-form-enter",
+        "value": "200ms ease-out",
+        "purpose": "表单切换4px淡入，手机仅淡入；减少动态静止。"
       }
     ],
     "breakpoints": [

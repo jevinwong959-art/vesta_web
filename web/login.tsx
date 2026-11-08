@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowUpRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { LoginBrand } from "./login-brand";
 
 export function Login({
@@ -55,23 +55,26 @@ export function Login({
     }
   }
   return (
-    <div className="login login-brand-page">
+    <div className="login login-brand-page" data-auth-mode={mode}>
       <a className="skip-link" href="#login-form">
         跳转到账号表单
       </a>
       <LoginBrand />
       <section className="login-panel">
-        <div className="login-card" id="login-form" tabIndex={-1}>
-          {mode !== "login" && <h2>{title}</h2>}
+        <div className="login-card" id="login-form" tabIndex={-1} key={mode}>
+          <h1>{mode === "login" ? "登录 VESTA" : title}</h1>
+          {mode === "login" && (
+            <p className="auth-intro">使用您的账号进入工作空间。</p>
+          )}
           {mode === "register" && (
             <p className="auth-help">
-              注册后进入客户门户。内部员工请联系管理员开通账号；已有公司账号请勿重复注册。
+              创建账号，进入您的客户门户。内部员工请联系管理员开通。
             </p>
           )}
           {mode === "forgot" && (
             <p className="auth-help">
-              输入登录账号。当前为本机演示，恢复链接保存在管理员的“邮件捕获”中，不发送外部邮件。请向管理员领取链接，15
-              分钟内打开并设置新密码。
+              输入账号，申请有效期为 15
+              分钟的恢复链接。当前通过管理员的本地邮件捕获箱领取。
             </p>
           )}
           <form
@@ -146,7 +149,7 @@ export function Login({
                   disabled={busy}
                   maxLength={mode === "register" ? 40 : 80}
                   pattern={
-                    mode === "register" ? "[a-z][a-z0-9_-]{2,39}" : undefined
+                    mode === "register" ? "[a-z][a-z0-9_\\-]{2,39}" : undefined
                   }
                   title={
                     mode === "register"
@@ -202,9 +205,24 @@ export function Login({
               </>
             )}
             {mode !== "forgot" && (
-              <label>
-                {mode === "reset" ? "新密码" : "密码"}
+              <div className="auth-password-field">
+                <div className="auth-label-row">
+                  <label htmlFor="auth-password">
+                    {mode === "reset" ? "新密码" : "密码"}
+                  </label>
+                  {mode === "login" && (
+                    <button
+                      className="link"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => changeMode("forgot")}
+                    >
+                      忘记密码？
+                    </button>
+                  )}
+                </div>
                 <input
+                  id="auth-password"
                   autoFocus={mode === "reset"}
                   type="password"
                   autoComplete={
@@ -220,7 +238,7 @@ export function Login({
                 {mode !== "login" && (
                   <small className="auth-help">请设置 10–128 位密码。</small>
                 )}
-              </label>
+              </div>
             )}
             {(mode === "register" || mode === "reset") && (
               <label>
@@ -248,13 +266,15 @@ export function Login({
             )}
             <button className="btn primary login-submit" disabled={busy}>
               {busy
-                ? "正在提交…"
+                ? mode === "login"
+                  ? "正在登录…"
+                  : "正在提交…"
                 : mode === "forgot"
                   ? "申请恢复链接"
                   : mode === "reset"
                     ? "保存新密码"
                     : title}
-              <ArrowUpRight size={18} />
+              <ArrowRight size={18} />
             </button>
             <div role="status" aria-live="polite">
               {message && (
@@ -265,19 +285,13 @@ export function Login({
           <div className="auth-links">
             {mode === "login" ? (
               <>
-                <button
-                  className="link"
-                  disabled={busy}
-                  onClick={() => changeMode("forgot")}
-                >
-                  忘记密码？
-                </button>
+                <span>还没有账号？</span>
                 <button
                   className="link"
                   disabled={busy}
                   onClick={() => changeMode("register")}
                 >
-                  注册客户账号
+                  创建客户账号
                 </button>
               </>
             ) : (
