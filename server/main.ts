@@ -30,11 +30,12 @@ import { promisify } from "node:util";
 import { randomBytes } from "node:crypto";
 import { pool, migrate, read, transaction, uid } from "./db";
 import { referenceDate } from "./clock";
-import {PDFDocument} from "pdf-lib";
-import {quotationPdf} from "./quotation";
+import { PDFDocument } from "pdf-lib";
+import { quotationPdf } from "./quotation";
 import sharp from "sharp";
 import { signatureFields } from "./domain";
-import {enqueueMail,deliverMail,notifyCompany} from "./mail";
+import { enqueueMail, deliverMail, notifyCompany } from "./mail";
+import { dailyBackup } from "./backup";
 import { seed } from "./seed";
 import { authenticate, login, allow, digest, hashPassword, User } from "./auth";
 import { action, listData, canCustomer, scanReminders } from "./domain";
@@ -44,9 +45,14 @@ import { templates, previewImport, commitImport } from "./imports";
 
 const localHttps = process.env.LOCAL_HTTPS_PFX;
 const port = Number(process.env.PORT || (localHttps ? 443 : 3100));
-const siteOrigin = localHttps
-  ? new URL(`https://uat.vestaww.shop:${port}`).origin
-  : `http://127.0.0.1:${port}`;
+const siteOrigin =
+  process.env.SITE_ORIGIN ||
+  (localHttps
+    ? new URL(`https://uat.vestaww.shop:${port}`).origin
+    : `http://127.0.0.1:${port}`);
+const operating =
+  process.env.VESTA_MODE === "operations" ||
+  process.env.NODE_ENV === "production";
 
 @Catch()
 class Errors implements ExceptionFilter {
@@ -78,7 +84,7 @@ class Api {
     await pool.query("SELECT 1");
     return {
       ok: true,
-      mode: "local-demo",
+      mode: operating ? "operations" : "local",
       database: "PostgreSQL",
       referenceDate,
     };
@@ -88,10 +94,13 @@ class Api {
     @Req() req: Request,
     @Res() res: Response,
   ) {
-    const key = req.ip || "local";
+    const key = "login:" + (req.ip || "local");
     const a = attempts.get(key);
     if (a && Date.now() - a.at < 60000 && a.n >= 20)
-      throw new HttpException("尝试过多，一分钟后重试", 429);
+      throw new HttpException(
+        "尝试过多，一分钟后重试 / Too many attempts. Retry in one minute",
+        429,
+      );
     attempts.set(key, {
       n: a && Date.now() - a.at < 60000 ? a.n + 1 : 1,
       at: a && Date.now() - a.at < 60000 ? a.at : Date.now(),
@@ -107,7 +116,7 @@ class Api {
     res.cookie("vesta_session", result.token, {
       httpOnly: true,
       sameSite: "strict",
-      secure: Boolean(localHttps),
+      secure: new URL(siteOrigin).protocol === "https:",
       path: "/",
       maxAge: 8 * 3600000,
     });
@@ -120,7 +129,10 @@ class Api {
     const key = "register:" + req.ip;
     const last = attempts.get(key);
     if (last && Date.now() - last.at < 60000 && last.n >= 10)
-      throw new HttpException("注册尝试过多，请一分钟后重试", 429);
+      throw new HttpException(
+        "注册尝试过多，请一分钟后重试 / Too many registration attempts. Retry in one minute",
+        429,
+      );
     attempts.set(key, {
       n: last && Date.now() - last.at < 60000 ? last.n + 1 : 1,
       at: last && Date.now() - last.at < 60000 ? last.at : Date.now(),
@@ -134,8 +146,14 @@ class Api {
         password: z.string().min(10).max(128),
         name: z.string().trim().min(1).max(80),
         company: z.string().trim().min(1).max(120),
-        email: z.email().max(254).transform(v=>v.toLowerCase()),
-        invite:z.string().regex(/^[a-f0-9]{64}$/).optional(),
+        email: z
+          .email()
+          .max(254)
+          .transform((v) => v.toLowerCase()),
+        invite: z
+          .string()
+          .regex(/^[a-f0-9]{64}$/)
+          .optional(),
       })
       .strict()
       .parse(body);
@@ -147,47 +165,150 @@ class Api {
           ])
         ).rowCount
       )
-        throw new BadRequestException("账号已存在，请更换账号或找回密码");
-      const now=Date.now();
-      if((await db.all("registrations")).some(r=>r.username===v.username && !r.used && r.expires>now)) throw new BadRequestException("账号待验证 / Verification pending");
-      const invitation=v.invite?await db.get("invites",digest(v.invite)):undefined;
-      if(v.invite && (!invitation || invitation.used || invitation.expires<=now || invitation.email!==v.email)) throw new BadRequestException("邀请无效 / Invalid invitation");
-      const token=randomBytes(32).toString("hex");
-      await db.put("registrations",{id:digest(token),username:v.username,name:v.name,company:v.company,email:v.email,password:hashPassword(v.password),
-        invitation:invitation?.id,expires:now+86400000,used:false});
-      await enqueueMail(db,v.username,v.email,"验证账号 / Verify your Vesta account",siteOrigin+"/?verify="+token,true);
-      return {message:"请查看验证邮件 / Check your verification email"};
+        throw new BadRequestException(
+          "账号已存在，请更换账号或找回密码 / Username taken. Choose another username or recover your password",
+        );
+      const now = Date.now();
+      if (
+        (await db.all("registrations")).some(
+          (r) => r.username === v.username && !r.used && r.expires > now,
+        )
+      )
+        throw new BadRequestException("账号待验证 / Verification pending");
+      const invitation = v.invite
+        ? await db.get("invites", digest(v.invite))
+        : undefined;
+      if (
+        v.invite &&
+        (!invitation ||
+          invitation.used ||
+          invitation.expires <= now ||
+          invitation.email !== v.email)
+      )
+        throw new BadRequestException("邀请无效 / Invalid invitation");
+      const token = randomBytes(32).toString("hex");
+      await db.put("registrations", {
+        id: digest(token),
+        username: v.username,
+        name: v.name,
+        company: v.company,
+        email: v.email,
+        password: hashPassword(v.password),
+        invitation: invitation?.id,
+        expires: now + 86400000,
+        used: false,
+      });
+      await enqueueMail(
+        db,
+        v.username,
+        v.email,
+        "验证账号 / Verify your Vesta account",
+        siteOrigin + "/?verify=" + token,
+        true,
+      );
+      return { message: "请查看验证邮件 / Check your verification email" };
     });
   }
-  @Post("invites") async invite(@Req() req:Request,@Body() b:unknown){
-    const u=await this.writeUser(req);allow(u,["owner","sales","manager"]);
-    const v=z.object({customer:z.string(),email:z.email().transform(v=>v.toLowerCase())}).parse(b);
-    return transaction(async db=>{
-      if(!await canCustomer(db,u,v.customer))throw new ForbiddenException();
-      const token=randomBytes(32).toString("hex");
-      await db.put("invites",{id:digest(token),...v,used:false,expires:Date.now()+2*86400000,actor:u.id});
-      await enqueueMail(db,v.email,v.email,"客户门户邀请 / Customer portal invitation",siteOrigin+"/?auth=register&invite="+token,true);
-      await db.audit(u.id,"customer-invite",v.customer);return {ok:true};
+  @Post("invites") async invite(@Req() req: Request, @Body() b: unknown) {
+    const u = await this.writeUser(req);
+    allow(u, ["owner", "sales", "manager"]);
+    const v = z
+      .object({
+        customer: z.string(),
+        email: z.email().transform((v) => v.toLowerCase()),
+      })
+      .parse(b);
+    return transaction(async (db) => {
+      if (!(await canCustomer(db, u, v.customer)))
+        throw new ForbiddenException();
+      const token = randomBytes(32).toString("hex");
+      await db.put("invites", {
+        id: digest(token),
+        ...v,
+        used: false,
+        expires: Date.now() + 2 * 86400000,
+        actor: u.id,
+      });
+      await enqueueMail(
+        db,
+        v.email,
+        v.email,
+        "客户门户邀请 / Customer portal invitation",
+        siteOrigin + "/?auth=register&invite=" + token,
+        true,
+      );
+      await db.audit(u.id, "customer-invite", v.customer);
+      return { ok: true };
     });
   }
-  @Post("register/verify") async verify(@Body() b:unknown){
-    const token=z.object({token:z.string().regex(/^[a-f0-9]{64}$/)}).parse(b).token;
-    return transaction(async db=>{
-      const r=await db.get("registrations",digest(token));
-      if(!r || r.used || r.expires<=Date.now())throw new BadRequestException("链接已过期或已使用 / Invalid or expired link");
-      if((await db.client.query("SELECT 1 FROM users WHERE username=$1",[r.username])).rowCount)throw new BadRequestException("账号已存在 / Username taken");
-      const invitation=r.invitation?await db.get("invites",r.invitation):undefined;
-      if(r.invitation && (!invitation || invitation.used || invitation.expires<=Date.now() || invitation.email!==r.email))throw new BadRequestException("邀请无效 / Invalid invitation");
-      const id=uid("U"),customer=invitation?.customer || uid("C"),at=new Date().toISOString();
-      if(!invitation){
-        const owner=(await db.client.query("SELECT id FROM users WHERE active AND role IN ('sales','manager','owner') ORDER BY CASE role WHEN 'sales' THEN 0 ELSE 1 END,id LIMIT 1")).rows[0];
-        if(!owner)throw new BadRequestException("缺少负责人 / No account owner");
-        const duplicate=(await db.all("customers")).some(c=>c.name.trim().toLowerCase()===r.company.trim().toLowerCase());
-        await db.put("customers",{id:customer,name:r.company,en:r.company,contact:r.name,email:r.email,currency:"CNY",country:"",address:"",owner:owner.id,since:at.slice(0,10),lastFollow:at,createdAt:at,tags:duplicate?["重名待核对"]:[]});
-      }else await db.put("invites",{...invitation,used:true});
-      await db.client.query("INSERT INTO users(id,username,name,role,customer,email,password) VALUES($1,$2,$3,'customer',$4,$5,$6)",[id,r.username,r.name,customer,r.email,r.password]);
-      await db.put("registrations",{...r,password:undefined,used:true});await db.audit(id,"verified-registration",customer);
-      return {message:"邮箱验证成功，请登录 / Email verified. Please sign in."};
+  @Post("register/verify") async verify(@Body() b: unknown) {
+    const token = z
+      .object({ token: z.string().regex(/^[a-f0-9]{64}$/) })
+      .parse(b).token;
+    return transaction(async (db) => {
+      const r = await db.get("registrations", digest(token));
+      if (!r || r.used || r.expires <= Date.now())
+        throw new BadRequestException(
+          "链接已过期或已使用 / Invalid or expired link",
+        );
+      if (
+        (
+          await db.client.query("SELECT 1 FROM users WHERE username=$1", [
+            r.username,
+          ])
+        ).rowCount
+      )
+        throw new BadRequestException("账号已存在 / Username taken");
+      const invitation = r.invitation
+        ? await db.get("invites", r.invitation)
+        : undefined;
+      if (
+        r.invitation &&
+        (!invitation ||
+          invitation.used ||
+          invitation.expires <= Date.now() ||
+          invitation.email !== r.email)
+      )
+        throw new BadRequestException("邀请无效 / Invalid invitation");
+      const id = uid("U"),
+        customer = invitation?.customer || uid("C"),
+        at = new Date().toISOString();
+      if (!invitation) {
+        const owner = (
+          await db.client.query(
+            "SELECT id FROM users WHERE active AND role IN ('sales','manager','owner') ORDER BY CASE role WHEN 'sales' THEN 0 ELSE 1 END,id LIMIT 1",
+          )
+        ).rows[0];
+        if (!owner)
+          throw new BadRequestException("缺少负责人 / No account owner");
+        const duplicate = (await db.all("customers")).some(
+          (c) => c.name.trim().toLowerCase() === r.company.trim().toLowerCase(),
+        );
+        await db.put("customers", {
+          id: customer,
+          name: r.company,
+          en: r.company,
+          contact: r.name,
+          email: r.email,
+          currency: "CNY",
+          country: "",
+          address: "",
+          owner: owner.id,
+          since: at.slice(0, 10),
+          lastFollow: at,
+          createdAt: at,
+          tags: duplicate ? ["重名待核对"] : [],
+        });
+      } else await db.put("invites", { ...invitation, used: true });
+      await db.client.query(
+        "INSERT INTO users(id,username,name,role,customer,email,password) VALUES($1,$2,$3,'customer',$4,$5,$6)",
+        [id, r.username, r.name, customer, r.email, r.password],
+      );
+      await db.put("registrations", { ...r, password: undefined, used: true });
+      await db.audit(id, "verified-registration", customer);
+      return {
+        message: "邮箱验证成功，请登录 / Email verified. Please sign in.",
+      };
     });
   }
   @Post("logout") async logout(@Req() req: Request, @Res() res: Response) {
@@ -330,11 +451,17 @@ class Api {
         name: z.string().min(1).max(80),
         role: z.enum(["owner", "manager", "sales", "customer"]),
         customer: z.string().optional(),
-        email:z.email().optional(),
+        email: z.email().optional(),
         team: z.string().trim().min(1).max(80).default("default"),
         password: z.string().min(10).max(128),
       })
       .parse(b);
+    if (operating && v.role === "customer")
+      throw new BadRequestException(
+        "请从客户档案发出邮箱邀请 / Invite this company contact",
+      );
+    if (operating && !v.email)
+      throw new BadRequestException("请输入账号邮箱 / Account email required");
     return transaction(async (db) => {
       if (
         v.role === "customer" &&
@@ -358,18 +485,18 @@ class Api {
           v.name,
           v.role,
           v.role === "customer" ? v.customer : null,
-          hashPassword(v.password), v.team, v.email,
+          hashPassword(v.password),
+          v.team,
+          v.email,
         ],
       );
-      await db.put("mails", {
-        id: uid("MAIL"),
-        recipient: v.username,
-        subject: "Vesta 本地账号邀请",
-        body: `账号 ${v.username} 已创建，请向管理员领取初始密码后登录本地工作空间。`,
-        status: "captured",
-        channel: "local-only",
-        at: new Date().toISOString(),
-      });
+      await enqueueMail(
+        db,
+        v.username,
+        v.email,
+        "账号已创建 / Vesta account created",
+        "请向管理人员领取初始登录信息 / Contact your administrator for initial access.",
+      );
       await db.audit(u.id, "user-create", id);
       return { id, username: v.username };
     });
@@ -399,7 +526,7 @@ class Api {
     const key = "reset:" + req.ip;
     const last = attempts.get(key);
     if (last && Date.now() - last.at < 60000)
-      throw new HttpException("一分钟后再试", 429);
+      throw new HttpException("一分钟后再试 / Retry in one minute", 429);
     attempts.set(key, { n: 1, at: Date.now() });
     await transaction(async (db) => {
       const user = (
@@ -416,10 +543,18 @@ class Api {
         expires: Date.now() + 15 * 60 * 1000,
         used: false,
       });
-      await enqueueMail(db,v.username,user.email,"密码恢复 / Reset password (15 min)",siteOrigin+"/?reset="+token,true);
+      await enqueueMail(
+        db,
+        v.username,
+        user.email,
+        "密码恢复 / Reset password (15 min)",
+        siteOrigin + "/?reset=" + token,
+        true,
+      );
     });
     return {
-      message: "如账号有效，将生成恢复邮件 / Check your email for the recovery link.",
+      message:
+        "如账号有效，将生成恢复邮件 / Check your email for the recovery link.",
     };
   }
   @Post("password/reset") async resetPassword(@Body() b: unknown) {
@@ -432,7 +567,9 @@ class Api {
     return transaction(async (db) => {
       const r = await db.get("resets", digest(v.token));
       if (!r || r.used || r.expires < Date.now())
-        throw new BadRequestException("恢复链接无效或已过期");
+        throw new BadRequestException(
+          "恢复链接无效或已过期 / Invalid or expired recovery link",
+        );
       if (
         !(
           await db.client.query(
@@ -441,7 +578,9 @@ class Api {
           )
         ).rowCount
       )
-        throw new BadRequestException("恢复链接无效或已过期");
+        throw new BadRequestException(
+          "恢复链接无效或已过期 / Invalid or expired recovery link",
+        );
       await db.client.query("UPDATE users SET password=$1 WHERE id=$2", [
         hashPassword(v.password),
         r.user,
@@ -474,37 +613,87 @@ class Api {
       return r.rows[0];
     });
   }
-  @Get("quotes/:id/document.pdf") async quotation(@Param("id") id:string,@Query("lang") lang:string,@Req() req:Request,@Res() res:Response) {
-    const u=await authenticate(req.cookies.vesta_session);
-    const q=(await listData(u,"quotes")).find(q=>q.id===id);
-    if(!q || !["approved","accepted"].includes(q.status)) throw new ForbiddenException();
-    res.attachment("quotation-"+id+".pdf").send(await quotationPdf(q,lang==="en"));
+  @Get("quotes/:id/document.pdf") async quotation(
+    @Param("id") id: string,
+    @Query("lang") lang: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const u = await authenticate(req.cookies.vesta_session);
+    const q = (await listData(u, "quotes")).find((q) => q.id === id);
+    if (!q || !["approved", "accepted"].includes(q.status))
+      throw new ForbiddenException();
+    res
+      .attachment("quotation-" + id + ".pdf")
+      .send(await quotationPdf(q, lang === "en"));
   }
-  @Post("products/:id/photo") async photo(@Param("id") id:string,@Req() req:Request,@Body() b:any) {
-    const u=await this.writeUser(req);allow(u,["owner","manager"]);
-    const raw=Buffer.from(z.string().max(7*1024*1024).parse(b.content),"base64");
-    if(raw.length>5*1024*1024) throw new BadRequestException("图片过大");
-    let image:Buffer;
+  @Post("products/:id/photo") async photo(
+    @Param("id") id: string,
+    @Req() req: Request,
+    @Body() b: any,
+  ) {
+    const u = await this.writeUser(req);
+    allow(u, ["owner", "manager"]);
+    const raw = Buffer.from(
+      z
+        .string()
+        .max(7 * 1024 * 1024)
+        .parse(b.content),
+      "base64",
+    );
+    if (raw.length > 5 * 1024 * 1024) throw new BadRequestException("图片过大");
+    let image: Buffer;
     try {
-      const input=sharp(raw,{limitInputPixels:24000000});
-      if(!["png","jpeg","webp"].includes((await input.metadata()).format || "")) throw Error();
-      image=await input.rotate().resize({width:1600,height:1600,fit:"inside",withoutEnlargement:true}).webp().toBuffer();
-    } catch {throw new BadRequestException("请选择有效的 JPEG、PNG 或 WebP 图片");}
-    return transaction(async db=>{
-      const p=await db.get("products",id); if(!p) throw new BadRequestException("商品不存在");
-      const path=resolve(process.env.UPLOAD_DIR || ".local/uploads");
-      await mkdir(path,{recursive:true});
-      const photo=uid("IMG")+".webp";
-      await writeFile(resolve(path,photo),image,{flag:"wx"});
-      await db.put("products",{...p,photo});await db.audit(u.id,"product-photo",id);
-      return {id,photo};
+      const input = sharp(raw, { limitInputPixels: 24000000 });
+      if (
+        !["png", "jpeg", "webp"].includes((await input.metadata()).format || "")
+      )
+        throw Error();
+      image = await input
+        .rotate()
+        .resize({
+          width: 1600,
+          height: 1600,
+          fit: "inside",
+          withoutEnlargement: true,
+        })
+        .webp()
+        .toBuffer();
+    } catch {
+      throw new BadRequestException("请选择有效的 JPEG、PNG 或 WebP 图片");
+    }
+    return transaction(async (db) => {
+      const p = await db.get("products", id);
+      if (!p) throw new BadRequestException("商品不存在");
+      const path = resolve(process.env.UPLOAD_DIR || ".local/uploads");
+      await mkdir(path, { recursive: true });
+      const photo = uid("IMG") + ".webp";
+      await writeFile(resolve(path, photo), image, { flag: "wx" });
+      await db.put("products", { ...p, photo });
+      await db.audit(u.id, "product-photo", id);
+      return { id, photo };
     });
   }
-  @Get("products/:id/photo") async readPhoto(@Param("id") id:string,@Req() req:Request,@Res() res:Response) {
-    const u=await authenticate(req.cookies.vesta_session);
-    const p=await read(db=>db.get("products",id));
-    if(!p?.photo || !/^IMG-[a-z0-9-]+\.webp$/.test(p.photo) || (u.role==="customer" && p.listed===false)) throw new ForbiddenException();
-    res.type("webp").send(await readFile(resolve(process.env.UPLOAD_DIR || ".local/uploads",p.photo)));
+  @Get("products/:id/photo") async readPhoto(
+    @Param("id") id: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const u = await authenticate(req.cookies.vesta_session);
+    const p = await read((db) => db.get("products", id));
+    if (
+      !p?.photo ||
+      !/^IMG-[a-z0-9-]+\.webp$/.test(p.photo) ||
+      (u.role === "customer" && p.listed === false)
+    )
+      throw new ForbiddenException();
+    res
+      .type("webp")
+      .send(
+        await readFile(
+          resolve(process.env.UPLOAD_DIR || ".local/uploads", p.photo),
+        ),
+      );
   }
   @Post("contracts") async upload(@Req() req: Request, @Body() body: unknown) {
     const u = await this.writeUser(req);
@@ -515,7 +704,8 @@ class Api {
         contract: z.string().optional(),
         name: z.string().min(1).max(100),
         content: z.string().max(7 * 1024 * 1024),
-        status: z.enum(["draft", "signed"]).default("draft"), signedAt:z.string().optional(),
+        status: z.enum(["draft", "signed"]).default("draft"),
+        signedAt: z.string().optional(),
       })
       .parse(body);
     const buffer = Buffer.from(v.content, "base64");
@@ -525,12 +715,20 @@ class Api {
       buffer.subarray(0, 5).toString() !== "%PDF-"
     )
       throw new BadRequestException("仅接收 5MB 内 PDF 文件");
-    let pages:number;
+    let pages: number;
     try {
-      const pdf=await PDFDocument.load(buffer,{throwOnInvalidObject:true});
-      pages=pdf.getPageCount();if(pages<1 || pages>500) throw Error();
-    } catch {throw new BadRequestException("无效、加密或超过500页的 PDF");}
-    const signature=v.status==="signed"?signatureFields(v.signedAt,u):{status:"draft"};
+      const pdf = await PDFDocument.load(buffer, {
+        throwOnInvalidObject: true,
+      });
+      pages = pdf.getPageCount();
+      if (pages < 1 || pages > 500) throw Error();
+    } catch {
+      throw new BadRequestException("无效、加密或超过500页的 PDF");
+    }
+    const signature =
+      v.status === "signed"
+        ? signatureFields(v.signedAt, u)
+        : { status: "draft" };
     return transaction(async (db) => {
       const o = await db.get("orders", v.order);
       if (!o || !(await canCustomer(db, u, o.customer)))
@@ -550,8 +748,9 @@ class Api {
       await mkdir(resolve(process.env.UPLOAD_DIR || ".local/uploads"), {
         recursive: true,
       });
+      const storageFile = uid("CT") + ".pdf";
       await writeFile(
-        resolve(process.env.UPLOAD_DIR || ".local/uploads", id + ".pdf"),
+        resolve(process.env.UPLOAD_DIR || ".local/uploads", storageFile),
         buffer,
         {
           flag: "wx",
@@ -565,14 +764,23 @@ class Api {
         customer: o.customer,
         name: archive?.name || v.name,
         fileName: v.name,
-        ...signature,pages,
+        storageFile,
+        ...signature,
+        pages,
         bytes: buffer.length,
         version: archive?.version || 1,
         amount: archive?.amount || o.total,
         currency: o.currency,
         at: new Date().toISOString(),
       });
-      await notifyCompany(db,o.customer,"contracts",id,"contract-upload","合同可下载 / Contract available");
+      await notifyCompany(
+        db,
+        o.customer,
+        "contracts",
+        id,
+        "contract-upload",
+        "合同可下载 / Contract available",
+      );
       await db.audit(u.id, "contract-upload", id);
       return c;
     });
@@ -588,7 +796,7 @@ class Api {
     if (
       !c ||
       !c.bytes ||
-      !/^CT-[a-z0-9-]+$/.test(id) ||
+      !/^CT-[a-z0-9-]+\.pdf$/.test(c.storageFile || id + ".pdf") ||
       !(await read((db) => canCustomer(db, u, c.customer)))
     )
       throw new ForbiddenException();
@@ -597,7 +805,10 @@ class Api {
     res.setHeader("Cache-Control", "no-store");
     res.send(
       await readFile(
-        resolve(process.env.UPLOAD_DIR || ".local/uploads", id + ".pdf"),
+        resolve(
+          process.env.UPLOAD_DIR || ".local/uploads",
+          c.storageFile || id + ".pdf",
+        ),
       ),
     );
   }
@@ -621,12 +832,40 @@ class Api {
 @Module({ controllers: [Api] })
 class AppModule {}
 async function main() {
-  if (process.env.NODE_ENV === "production")
-    throw new Error(
-      "This local Demo is not approved for public deployment. Complete VESTA-110 first.",
-    );
+  if (operating) {
+    const origin = new URL(siteOrigin);
+    if (
+      !process.env.DATABASE_URL ||
+      !process.env.UPLOAD_DIR ||
+      !process.env.BACKUP_DIR ||
+      origin.origin !== siteOrigin ||
+      !process.env.SITE_ORIGIN ||
+      !["http:", "https:"].includes(origin.protocol)
+    )
+      throw Error(
+        "Configure SITE_ORIGIN, DATABASE_URL, UPLOAD_DIR and BACKUP_DIR",
+      );
+    if (origin.protocol !== "https:" && origin.hostname !== "127.0.0.1")
+      throw Error("HTTPS required for named hosts");
+    if (process.env.VESTA_DEMO_SEED === "true" || referenceDate)
+      throw Error("Demo configuration in operations mode");
+    if (
+      !process.env.SMTP_URL ||
+      !process.env.MAIL_FROM ||
+      !["smtp:", "smtps:"].includes(new URL(process.env.SMTP_URL).protocol) ||
+      !z.email().safeParse(process.env.MAIL_FROM).success
+    )
+      throw Error("Configure SMTP_URL and MAIL_FROM");
+    if (process.env.FX_AUTO === "false")
+      throw Error("Enable automatic FX in operations mode");
+  }
   await migrate();
-  await seed();
+  if (process.env.VESTA_DEMO_SEED === "true") await seed();
+  const installation = await read((db) => db.get("settings", "installation"));
+  if (installation?.mode === "operations" && !operating)
+    throw Error("Set VESTA_MODE=operations for this database");
+  if (operating && installation?.mode !== "operations")
+    throw Error("Initialize an empty operating database with pnpm ops init");
   const app = await NestFactory.create(AppModule, {
     httpsOptions: localHttps ? { pfx: await readFile(localHttps) } : undefined,
     logger: ["error", "warn", "log"],
@@ -647,12 +886,13 @@ async function main() {
   );
   app.use(json({ limit: "8mb" }));
   app.use(cookieParser());
-  const origins = localHttps
-    ? [siteOrigin]
-    : (
-        process.env.APP_ORIGINS ||
-        "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3100,http://localhost:3100"
-      ).split(",");
+  const origins =
+    localHttps || operating
+      ? [siteOrigin]
+      : (
+          process.env.APP_ORIGINS ||
+          "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3100,http://localhost:3100"
+        ).split(",");
   app.use((req: Request, res: Response, next: () => void) => {
     res.setHeader("Cache-Control", "no-store");
     if (
@@ -674,8 +914,9 @@ async function main() {
     if (busy) return;
     busy = true;
     try {
+      if (operating) await dailyBackup();
       await scanReminders();
-      await deliverMail();
+
       await scheduledFx();
     } catch (e) {
       console.error("background", e);
@@ -683,11 +924,25 @@ async function main() {
       busy = false;
     }
   };
+  let sending = false;
+  const mailTimer = setInterval(async () => {
+    if (sending) return;
+    sending = true;
+    try {
+      await deliverMail();
+    } catch (e) {
+      console.error("mail worker", e);
+    } finally {
+      sending = false;
+    }
+  }, 2000);
+  mailTimer.unref();
   void tick();
   const timer = setInterval(() => void tick(), 60000);
   timer.unref();
   const close = async () => {
     clearInterval(timer);
+    clearInterval(mailTimer);
     await app.close();
     await pool.end();
     process.exit(0);

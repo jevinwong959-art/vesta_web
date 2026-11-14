@@ -1,0 +1,664 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { once } from "node:events";
+import { mkdir, mkdtemp, readFile, readdir } from "node:fs/promises";
+import { resolve, join } from "node:path";
+import { randomUUID } from "node:crypto";
+import pg from "pg";
+import { chromium } from "playwright-core";
+import { PDFDocument } from "pdf-lib";
+import { SMTPServer } from "smtp-server";
+import { startDatabase } from "../scripts/database.mjs";
+
+async function reconcileCards(p) {
+  let n = 0;
+  const nav = async (s) =>
+    p.locator("nav").getByRole("button", { name: s, exact: true }).click();
+  const num = (t) => Number(t.replace(/[^0-9.-]/g, "")) || 0;
+  const cells = async (s) =>
+    s
+      .locator("tbody tr")
+      .evaluateAll((tr) =>
+        tr.map((r) =>
+          Array.from(r.querySelectorAll("td"), (c) => c.textContent),
+        ),
+      );
+  for (const curr of ["CNY", "USD"]) {
+    await p.getByLabel("统计币种").selectOption(curr);
+    for (let i = 0; i < 4; i++) {
+      const card = p.locator(".crm-stat").nth(i),
+        v = num(await card.locator("strong").innerText());
+      await card.click();
+      const box = p
+        .locator("section.card")
+        .filter({ has: p.getByRole("button", { name: "收起", exact: true }) });
+      const rr = await cells(box);
+      assert(
+        Math.abs(
+          v - (i === 3 ? rr.length : rr.reduce((s, r) => s + num(r[1]), 0)),
+        ) < 0.01,
+      );
+      n++;
+      await box.getByRole("button", { name: "收起", exact: true }).click();
+    }
+  }
+  for (let i = 0; i < 6; i++) {
+    const card = p.locator(".stage-flow button").nth(i),
+      v = num(await card.locator("strong").innerText());
+    await card.click();
+    const actual = await p.locator("main tbody tr").count();
+    assert.equal(actual, v, "stage " + i);
+    n++;
+    await nav("经营总览");
+  }
+  for (const s of [
+    "询价申请",
+    "报价与审批",
+    "订单履约",
+    "库存台账",
+    "合同档案",
+    "回款管理",
+    "待办与提醒",
+    "客户与跟进",
+  ]) {
+    await nav(s);
+    for (const curr of s === "回款管理" ? ["CNY", "USD"] : ["CNY"]) {
+      if (s === "回款管理") await p.getByLabel("回款币种").selectOption(curr);
+      for (const card of await p.locator(".crm-stat").all()) {
+        const val = await card.locator("strong").innerText(),
+          title = await card.locator(".stat-label").innerText();
+        await card.click();
+        if (s === "客户与跟进") {
+          assert.equal(await p.locator("main tbody tr").count(), num(val));
+          n++;
+          continue;
+        }
+        const dialog = p.getByRole("dialog");
+        await dialog.waitFor();
+        const rr = await cells(dialog);
+        if (title.includes("实物 / 预留")) {
+          const [physical, reserved] = val.split("/").map(num);
+          assert.equal(
+            physical,
+            rr.reduce((s, r) => s + num(r[1]), 0),
+          );
+          assert.equal(
+            reserved,
+            rr.reduce((s, r) => s + num(r[2]), 0),
+          );
+        } else if (s === "回款管理" && !title.includes("线索"))
+          assert(
+            Math.abs(num(val) - rr.reduce((s, r) => s + num(r[1]), 0)) < 0.01,
+          );
+        else assert.equal(num(val), rr.length, title);
+        n++;
+        await dialog.press("Escape");
+      }
+    }
+  }
+  assert.equal(n, 41);
+}
+
+test(
+  "operating installation, four-role browser workflow, SMTP and isolated restore",
+  { timeout: 180000 },
+  async () => {
+    const cluster = await startDatabase();
+    const clusterUrl = new URL(
+      process.env.DATABASE_URL ||
+        "postgresql://vesta:vesta_local_only@127.0.0.1:55432/vesta",
+    );
+    const database = "vesta_uat_" + process.pid;
+    clusterUrl.pathname = "/postgres";
+    const admin = new pg.Client({ connectionString: clusterUrl.href });
+    await admin.connect();
+    await mkdir(".local/verification", { recursive: true });
+    const root = await mkdtemp(resolve(".local/verification/release-"));
+    const origin = "http://127.0.0.1:3198",
+      password = "VestaTestAccount2026!";
+    const delivered = [];
+    let refuseMail = false;
+    const smtp = new SMTPServer({
+      secure: false,
+      disabledCommands: ["AUTH", "STARTTLS"],
+      authOptional: true,
+      onData(stream, session, cb) {
+        let content = "";
+        stream.on("data", (b) => (content += b.toString()));
+        stream.on("end", () => {
+          if (refuseMail) return cb(new Error("Temporary fixture outage"));
+          delivered.push({
+            to: session.envelope.rcptTo.map((x) => x.address),
+            content,
+          });
+          cb();
+        });
+      },
+    });
+    let api,
+      browser,
+      db,
+      target,
+      logs = "";
+    try {
+      await new Promise((ok, err) => {
+        smtp.once("error", err);
+        smtp.listen(0, "127.0.0.1", ok);
+      });
+      for (const name of [database, database + "_restore"])
+        await admin.query('CREATE DATABASE "' + name + '"');
+      clusterUrl.pathname = "/" + database;
+      const env = {
+        ...process.env,
+        DATABASE_URL: clusterUrl.href,
+        UPLOAD_DIR: join(root, "uploads"),
+        BACKUP_DIR: join(root, "backup"),
+        PORT: "3198",
+        SITE_ORIGIN: origin,
+        VESTA_MODE: "operations",
+        FX_AUTO: "true",
+        VESTA_DEMO_SEED: "false",
+        LOCAL_HTTPS_PFX: "",
+        SMTP_URL: "smtp://127.0.0.1:" + smtp.server.address().port,
+        MAIL_FROM: "office@fixture.example",
+        VESTA_ADMIN_USERNAME: "director",
+        VESTA_ADMIN_EMAIL: "director@fixture.example",
+        VESTA_ADMIN_PASSWORD: password,
+      };
+      const ops = (args, overrides = {}) =>
+        promisify(execFile)(
+          process.execPath,
+          ["scripts/operations.mjs", ...args],
+          { env: { ...env, ...overrides }, windowsHide: true },
+        );
+      await ops(["init"]);
+      await assert.rejects(ops(["init"]));
+      db = new pg.Client({ connectionString: env.DATABASE_URL });
+      await db.connect();
+      api = spawn(process.execPath, ["dist/server/main.js"], {
+        env,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      api.stdout.on("data", (d) => (logs += d));
+      api.stderr.on("data", (d) => (logs += d));
+      for (let i = 0; i < 300; i++) {
+        try {
+          if ((await fetch(origin + "/api/v1/health")).ok) break;
+        } catch {}
+        if (i === 299) throw Error(logs);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      browser = await chromium.launch({
+        channel: process.env.CHROMIUM_PATH ? undefined : "msedge",
+        executablePath: process.env.CHROMIUM_PATH,
+      });
+      const page = async () => {
+        const ctx = await browser.newContext({
+          viewport: { width: 1550, height: 960 },
+        });
+        const p = await ctx.newPage();
+        p.setDefaultTimeout(7000);
+        await p.goto(origin);
+        return p;
+      };
+      const button = (p, name) => p.getByRole("button", { name, exact: true });
+      const nav = (p, name) =>
+        p.locator("nav").getByRole("button", { name, exact: true }).click();
+      const login = async (p, user) => {
+        await p.locator('input[autocomplete="username"]').fill(user);
+        await p.locator("input[type=password]").fill(password);
+        await p.locator(".login-submit").click();
+        await p.locator(".workspace").waitFor();
+      };
+      const save = async (p) => {
+        await button(p, "确认保存 / Save").click();
+        await p.locator(".modal form").waitFor({ state: "hidden" });
+      };
+      const owner = await page();
+      await login(owner, "director");
+      await nav(owner, "权限与设置");
+      for (const [username, role] of [
+        ["seller", "sales"],
+        ["supervisor", "manager"],
+      ]) {
+        await button(owner, "+ 创建账号").click();
+        for (const [field, v] of [
+          ["登录账号", username],
+          ["显示姓名", username],
+          ["账号邮箱", username + "@fixture.example"],
+          ["初始密码", password],
+        ])
+          await owner.getByLabel(new RegExp(field)).fill(v);
+        await owner.getByLabel(/^角色/).selectOption(role);
+        await save(owner);
+      }
+      await nav(owner, "产品与价格");
+      await button(owner, "+ 新增产品").click();
+      for (const [field, v] of [
+        ["SKU", "UAT-CUP"],
+        ["中文名称", "虚构采购杯"],
+        ["English name", "Fictional cup"],
+        ["分类 / Category", "杯具"],
+        ["人民币标准价", "48"],
+        ["成本 CNY", "30"],
+      ])
+        await owner.getByLabel(new RegExp(field)).fill(v);
+      await save(owner);
+      const buyer = await page();
+      await button(buyer, "English").click();
+      await button(buyer, "Create customer account").click();
+      await buyer.locator('input[autocomplete="username"]').fill("procurement");
+      await buyer.getByLabel("Contact name").fill("Demo Buyer");
+      await buyer.getByLabel("Company").fill("虚构客户甲");
+      await buyer.getByLabel("Email").fill("buyer@fixture.example");
+      await buyer.locator("input[type=password]").first().fill(password);
+      await buyer.locator("input[type=password]").last().fill(password);
+      await buyer.locator(".login-submit").click();
+      // Wait for delivery through the running SMTP worker, and consume only the received link.
+      let verification;
+      for (let i = 0; i < 95; i++) {
+        const mail = delivered.find((m) =>
+          m.to.includes("buyer@fixture.example"),
+        );
+        if (mail) {
+          verification = mail.content
+            .replace(/=\r?\n/g, "")
+            .replaceAll("=3D", "=")
+            .match(/http:\/\/127\.0\.0\.1:3198\/\?verify=[a-f0-9]{64}/)?.[0];
+          if (verification) break;
+        }
+        await new Promise((r) => setTimeout(r, 1000));
+      }
+      assert(verification, "verification link must reach the SMTP recipient");
+      await buyer.goto(verification);
+      await button(buyer, "Confirm email verification").click();
+      await login(buyer, "procurement");
+      await button(buyer, "中文").click();
+      const sales = await page(),
+        mgr = await page();
+      await login(sales, "seller");
+      await login(mgr, "supervisor");
+      await button(buyer, "加入需求清单").click();
+      await button(buyer, "查看清单并提交需求").click();
+      await buyer.locator('input[name="address"]').fill("Fixture dock");
+      await button(buyer, "提交申请").click();
+      await button(sales, "刷新").click();
+      await nav(sales, "询价申请");
+      await button(sales, "创建报价").first().click();
+      await save(sales);
+      await nav(sales, "报价与审批");
+      await button(sales, "查看详情").click();
+      await button(sales, "提交审批").click();
+      await button(mgr, "刷新").click();
+      await nav(mgr, "报价与审批");
+      await button(mgr, "查看详情").click();
+      await button(mgr, "退回修改").click();
+      await mgr.getByLabel(/退回原因/).fill("Clarify terms");
+      await save(mgr);
+      await button(sales, "刷新").click();
+      await button(sales, "查看详情").click();
+      await button(sales, "创建修订版本").click();
+      await save(sales);
+      const quoteDetails = (p) =>
+        p
+          .locator("tr")
+          .filter({ hasText: /V2/i })
+          .getByRole("button", { name: "查看详情" });
+      await quoteDetails(sales).click();
+      await button(sales, "提交审批").click();
+      await button(mgr, "刷新").click();
+      await quoteDetails(mgr).click();
+      await button(mgr, "审批通过").click();
+      await mgr.getByLabel(/审批意见/).fill("Fixture approval");
+      await save(mgr);
+      await button(sales, "刷新").click();
+      await quoteDetails(sales).click();
+      refuseMail = true;
+      await button(sales, "发布给客户").click();
+      const publicationMail =
+        "SELECT data FROM records WHERE kind='mails' AND data->>'to'='buyer@fixture.example' AND data->>'error' IS NOT NULL";
+      for (
+        let i = 0;
+        i < 50 && !(await db.query(publicationMail)).rowCount;
+        i++
+      )
+        await new Promise((ok) => setTimeout(ok, 200));
+      const retry = (await db.query(publicationMail)).rows[0]?.data;
+      assert.equal(
+        retry?.status,
+        "queued",
+        "publication survives an SMTP outage",
+      );
+      refuseMail = false;
+      // Advance the persisted retry time rather than waiting for the full backoff.
+      await db.query(
+        "UPDATE records SET data=jsonb_set(data,'{nextAttempt}','0') WHERE kind='mails' AND id=$1",
+        [retry.id],
+      );
+      for (let i = 0; i < 50; i++) {
+        const row = (
+          await db.query(
+            "SELECT data FROM records WHERE kind='mails' AND id=$1",
+            [retry.id],
+          )
+        ).rows[0].data;
+        if (row.status === "sent" && row.attempts === 2) break;
+        assert(
+          i < 49,
+          "the queued notification must be sent after SMTP recovery",
+        );
+        await new Promise((ok) => setTimeout(ok, 200));
+      }
+      await button(buyer, "刷新").click();
+      await nav(buyer, "我的报价");
+      await button(buyer, "查看详情").click();
+      const download = buyer.waitForEvent("download");
+      await buyer.getByText("下载正式 PDF", { exact: true }).click();
+      const file = await download;
+      assert(
+        (
+          await PDFDocument.load(await readFile(await file.path()))
+        ).getPageCount() > 0,
+      );
+      await button(buyer, "接受报价并生成订单").click();
+      await button(buyer, "确认接受并生成订单").click();
+      await nav(owner, "库存台账");
+      await button(mgr, "刷新").click();
+      await nav(mgr, "库存台账");
+      await button(mgr, "申请调整").click();
+      const adj = mgr.locator(".modal");
+      await adj.locator("input[type=number]").fill("40");
+      await adj.getByLabel(/调整依据/).fill("Opening count");
+      await save(mgr);
+      await button(owner, "刷新").click();
+      await button(owner, "批准调整").click();
+      const order = async (p) => {
+        await button(p, "刷新").click();
+        await nav(p, "订单履约");
+        await button(p, "查看详情").first().click();
+      };
+      async function receipt(value, ref) {
+        await order(owner);
+        await button(owner, "登记回款").click();
+        await owner.getByLabel(/金额 \/ Amount/).fill(value);
+        await owner.getByLabel("分配金额").fill(value);
+        await owner.getByLabel(/银行交易号/).fill(ref);
+        await owner.getByLabel(/说明 \/ Note/).fill("Fixture transfer");
+        await save(owner);
+        await nav(owner, "回款管理");
+        await button(owner, "回款流水").click();
+        await button(owner, "核实到账").click();
+        await button(owner, "确认核实到账并核销").click();
+        await owner.locator(".modal").waitFor({ state: "hidden" });
+      }
+      await receipt("1440", "FICTION-REVERSE");
+      await order(mgr);
+      await button(mgr, "释放生产").click();
+      await button(owner, "冲正").click();
+      await owner.getByLabel(/冲正原因/).fill("Fixture correction");
+      await save(owner);
+      await order(mgr);
+      assert.equal(await button(mgr, "分批生产入库").count(), 0);
+      await mgr
+        .locator(".modal-actions")
+        .getByRole("button", { name: "关闭", exact: true })
+        .click();
+      await receipt("1440", "FICTION-DEPOSIT");
+      await order(mgr);
+      await button(mgr, "释放生产").click();
+      const batch = async (label, qty, ship = false) => {
+        await order(mgr);
+        await button(mgr, label).click();
+        await mgr.locator(".modal input[type=number]").fill(String(qty));
+        if (ship) {
+          await mgr.getByLabel(/承运商/).fill("Fixture");
+          await mgr.getByLabel(/运单 \/ Tracking/).fill(randomUUID());
+        }
+        await save(mgr);
+      };
+      await batch("分配现货", 40);
+      await batch("分批生产入库", 60);
+      await batch("分批发运", 40, true);
+      await batch("分批发运", 60, true);
+      for (let i = 0; i < 2; i++) {
+        await order(mgr);
+        await mgr.locator(".batch-details summary").click();
+        await button(mgr, "登记签收").first().click();
+        await save(mgr);
+      }
+      await receipt("3360", "FICTION-BALANCE");
+      await button(owner, "刷新").click();
+      await nav(owner, "合同档案");
+      const contract = await PDFDocument.create();
+      contract.addPage();
+      await owner.locator('input[name="file"]').setInputFiles({
+        name: "fixture.pdf",
+        mimeType: "application/pdf",
+        buffer: Buffer.from(await contract.save()),
+      });
+      await button(owner, "上传合同").click();
+      await owner.locator('a[href$="/download"]').first().waitFor();
+      await button(buyer, "刷新").click();
+      await button(buyer, "合同").click();
+      const contractDownload = buyer.waitForEvent("download");
+      await buyer.locator('a[href$="/download"]').first().click();
+      assert(await (await contractDownload).path());
+      await nav(buyer, "产品目录");
+      await button(buyer, "加入需求清单").click();
+      await button(buyer, "查看清单并提交需求").click();
+      await buyer.locator('input[name="address"]').fill("Fixture cancellation");
+      await button(buyer, "提交申请").click();
+      await button(sales, "刷新").click();
+      await nav(sales, "询价申请");
+      await button(sales, "创建报价").click();
+      await save(sales);
+      await nav(sales, "报价与审批");
+      await sales
+        .locator("tr")
+        .filter({ hasText: "草稿" })
+        .getByRole("button", { name: "查看详情" })
+        .click();
+      await button(sales, "提交审批").click();
+      await button(mgr, "刷新").click();
+      await nav(mgr, "报价与审批");
+      await mgr
+        .locator("tr")
+        .filter({ hasText: /待审批|审批中/ })
+        .getByRole("button", { name: "查看详情" })
+        .click();
+      await button(mgr, "审批通过").click();
+      await mgr.getByLabel(/审批意见/).fill("Approved");
+      await save(mgr);
+      await button(sales, "刷新").click();
+      await sales
+        .locator("tr")
+        .filter({ hasText: "已批准" })
+        .getByRole("button", { name: "查看详情" })
+        .click();
+      await button(sales, "发布给客户").click();
+      await button(buyer, "刷新").click();
+      await nav(buyer, "我的报价");
+      await buyer
+        .locator("tr")
+        .filter({ hasText: "已批准" })
+        .getByRole("button", { name: "查看详情" })
+        .click();
+      await button(buyer, "接受报价并生成订单").click();
+      await button(buyer, "确认接受并生成订单").click();
+      await order(mgr);
+      await mgr.locator(".more-actions summary").click();
+      await button(mgr, "取消未履约订单").click();
+      await mgr.getByLabel(/取消原因/).fill("Duplicate request");
+      await save(mgr);
+      assert.equal(
+        (
+          await db.query(
+            "SELECT count(*) FROM records WHERE kind='orders' AND data->>'status'='cancelled'",
+          )
+        ).rows[0].count,
+        "1",
+      );
+      await nav(owner, "产品与价格");
+      const image = await (
+        await import("sharp")
+      )
+        .default({
+          create: { width: 4, height: 4, channels: 3, background: "#6688aa" },
+        })
+        .png()
+        .toBuffer();
+      await owner.locator("input[type=file]").setInputFiles({
+        name: "fixture.png",
+        mimeType: "image/png",
+        buffer: image,
+      });
+      await owner.locator('img[src*="/api/v1/products/"]').waitFor();
+      await nav(owner, "经营总览");
+      await reconcileCards(owner);
+      await nav(owner, "产品与价格");
+      await button(owner, "编辑").click();
+      await db.query(
+        "DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username='director')",
+      );
+      await owner.evaluate(() => window.dispatchEvent(new Event("focus")));
+      await owner.locator(".login-submit").waitFor();
+      await login(owner, "procurement");
+      assert.equal(await owner.getByLabel(/成本 CNY/).count(), 0);
+      await owner.route("**/api/v1/health", (r) =>
+        r.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({ message: "offline test" }),
+        }),
+      );
+      await button(owner, "刷新").click();
+      await owner.getByText(/连接失败，上次同步/).waitFor();
+      await owner.unroute("**/api/v1/health");
+      await button(owner, "刷新").click();
+      await owner.getByText("本地数据库已连接", { exact: true }).waitFor();
+      const resetPage = await page();
+      await button(resetPage, "忘记密码？").click();
+      await resetPage
+        .locator('input[autocomplete="username"]')
+        .fill("procurement");
+      await resetPage.locator(".login-submit").click();
+      let recovery;
+      for (let i = 0; i < 30 && !recovery; i++) {
+        for (const m of delivered.filter((m) =>
+          m.to.includes("buyer@fixture.example"),
+        )) {
+          recovery = m.content
+            .replace(/=\r?\n/g, "")
+            .replaceAll("=3D", "=")
+            .match(/http:\/\/127\.0\.0\.1:3198\/\?reset=[a-f0-9]{64}/)?.[0];
+          if (recovery) break;
+        }
+        if (!recovery) await new Promise((ok) => setTimeout(ok, 500));
+      }
+      assert(recovery, "SMTP recovery link");
+      await resetPage.goto(recovery);
+      await resetPage
+        .locator("input[type=password]")
+        .first()
+        .fill(password + "2");
+      await resetPage
+        .locator("input[type=password]")
+        .last()
+        .fill(password + "2");
+      await resetPage.locator(".login-submit").click();
+      await resetPage
+        .locator('input[autocomplete="username"]')
+        .fill("procurement");
+      await resetPage.locator("input[type=password]").fill(password + "2");
+      await resetPage.locator(".login-submit").click();
+      await resetPage.locator(".workspace").waitFor();
+      const so = (
+        await db.query(
+          "SELECT data FROM records WHERE kind='orders' AND data->>'status'='completed'",
+        )
+      ).rows[0].data;
+      assert.equal(so.status, "completed");
+      assert.equal(so.paid, 4800);
+      const { stdout } = await ops(["backup"]);
+      const archive = join(root, "backup", stdout.trim());
+      clusterUrl.pathname = "/" + database + "_restore";
+      await ops(["restore", archive], {
+        DATABASE_URL: clusterUrl.href,
+        UPLOAD_DIR: join(root, "restored"),
+      });
+      target = new pg.Client({ connectionString: clusterUrl.href });
+      await target.connect();
+      for (const kind of [
+        "customers",
+        "orders",
+        "paymentEntries",
+        "cashEntries",
+        "ledger",
+        "products",
+        "contracts",
+        "receipts",
+      ]) {
+        const query = "SELECT id,data FROM records WHERE kind=$1 ORDER BY id";
+        assert.deepEqual(
+          (await target.query(query, [kind])).rows,
+          (await db.query(query, [kind])).rows,
+        );
+      }
+      const archivedAudits = JSON.parse(
+        JSON.parse(await readFile(archive, "utf8")).payload,
+      ).records.filter((r) => r.kind === "audits");
+      for (const audit of archivedAudits)
+        assert.deepEqual(
+          (
+            await target.query(
+              "SELECT data FROM records WHERE kind='audits' AND id=$1",
+              [audit.id],
+            )
+          ).rows[0]?.data,
+          audit.data,
+        );
+      for (const item of await readdir(join(root, "restored")))
+        assert.deepEqual(
+          await readFile(join(root, "restored", item)),
+          await readFile(join(root, "uploads", item)),
+        );
+      const rate = (
+        await db.query(
+          "SELECT data FROM records WHERE kind='settings' AND id='fx-status'",
+        )
+      ).rows[0]?.data;
+      const fx = (
+        await db.query(
+          "SELECT data FROM records WHERE kind='rates' AND id=$1",
+          [rate?.rateId],
+        )
+      ).rows[0]?.data;
+      console.log(
+        "operating UAT",
+        so.status,
+        so.total,
+        "SMTP messages",
+        delivered.length,
+        "FX",
+        fx ? [fx.source, fx.date, fx.rate].join(" / ") : rate?.error,
+      );
+    } finally {
+      await browser?.close();
+      if (api && api.exitCode === null) {
+        const ended = once(api, "exit");
+        api.kill();
+        await ended;
+      }
+      await db?.end();
+      await target?.end();
+      await new Promise((r) => smtp.close(r));
+      for (const n of [database, database + "_restore"])
+        await admin.query('DROP DATABASE IF EXISTS "' + n + '" WITH (FORCE)');
+      await admin.end();
+      await cluster.stop();
+    }
+  },
+);

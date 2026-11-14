@@ -80,8 +80,9 @@ async function fetchRate(actor: string) {
   } catch (e) {
     lastError = (e as Error).message;
   }
-  await transaction((db) =>
+  await transaction(async (db) =>
     db.put("settings", {
+      ...(await db.get("settings", "fx-status")),
       id: "fx-status",
       checkedAt: new Date().toISOString(),
       error: lastError,
@@ -102,7 +103,7 @@ export function scheduleSlot(date = new Date()) {
 export async function scheduledFx() {
   if (process.env.FX_AUTO === "false") return;
   const status = await read((db) => db.get("settings", "fx-status"));
-  if (status?.successSlot === scheduleSlot()) return;
+  if (!status?.error && status?.successSlot === scheduleSlot()) return;
   if (
     status?.error &&
     status?.checkedAt &&

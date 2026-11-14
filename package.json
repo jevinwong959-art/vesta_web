@@ -8,6 +8,8 @@
     "build": "tsc -p tsconfig.server.json && tsc -p tsconfig.web.json && vite build",
     "start": "node dist/server/main.js",
     "test": "tsc -p tsconfig.server.json && node --test tests/*.test.mjs",
+    "test:uat": "pnpm build && node --test tests/operating-uat.mjs",
+    "ops": "node scripts/operations.mjs",
     "local": "node scripts/local.mjs",
     "demo:data": "tsc -p tsconfig.server.json && node scripts/demo-data.mjs",
     "db": "node scripts/database.mjs",
@@ -46,7 +48,9 @@
     "@types/react-dom": "^19.1.0",
     "@vitejs/plugin-react": "^4.7.0",
     "embedded-postgres": "17.11.0-beta.19",
+    "pdfjs-dist": "^6.5.438",
     "prettier": "^3.9.10",
+    "smtp-server": "^3.21.4",
     "typescript": "~5.9.3",
     "vite": "^6.4.0"
   }

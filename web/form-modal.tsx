@@ -212,7 +212,7 @@ export default function FormModal({
                     <button
                       type="button"
                       className="icon-btn"
-                      disabled={allocations.length === 1}
+                      disabled={busy}
                       aria-label={
                         en
                           ? `Remove allocation ${i + 1}`

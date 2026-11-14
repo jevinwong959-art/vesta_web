@@ -167,14 +167,14 @@ export function BusinessDetail({
       ? 4
       : sum("shipped") > 0
         ? 3
-        : sum("produced") === qty && qty
+        : sum("produced") + sum("reservedStock") === qty && qty
           ? 2
           : o.released
             ? 1
             : 0;
   const completedSteps = [
     !!o.released || o.paid >= (o.total * o.depositPct) / 100,
-    sum("produced") === qty && qty > 0,
+    sum("produced") + sum("reservedStock") === qty && qty > 0,
     sum("shipped") === qty && qty > 0,
     sum("delivered") === qty && qty > 0,
     sum("delivered") === qty && qty > 0,
@@ -942,26 +942,34 @@ export function DataCenter({
           ["products", "商品与销售价格"],
           ["customers", "客户基础档案"],
           ["orders", "历史销售订单与明细"],
-          ...(canImportProducts?[["openingStock","期初库存"],["openingAR","期初应收"]]:[]),
+          ...(canImportProducts
+            ? [
+                ["openingStock", "期初库存"],
+                ["openingAR", "期初应收"],
+              ]
+            : []),
         ].map(([key, title]) => (
           <section className="card" key={key}>
             <h3>{title}</h3>
             <div className="actions">
-              {!key.startsWith("opening") && <a className="btn" href={"/api/v1/export/" + key}>
-                导出 CSV
-              </a>}
+              {!key.startsWith("opening") && (
+                <a className="btn" href={"/api/v1/export/" + key}>
+                  导出 CSV
+                </a>
+              )}
               <a className="btn" href={"/api/v1/templates/" + key}>
                 字段模板
               </a>
               {(key === "customers" || canImportProducts) && (
-                  <button className="btn" onClick={() => onImport(key)}>
-                    导入预检
-                  </button>
-                )}
+                <button className="btn" onClick={() => onImport(key)}>
+                  导入预检
+                </button>
+              )}
             </div>
             {key === "orders" && (
               <p className="muted">
-                每行一个 SKU，同一外部订单编号合并明细。先导入客户与产品，再导入订单与期初应收。
+                每行一个
+                SKU，同一外部订单编号合并明细。先导入客户与产品，再导入订单与期初应收。
               </p>
             )}
           </section>

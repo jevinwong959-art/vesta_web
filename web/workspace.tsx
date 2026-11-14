@@ -35,13 +35,15 @@ export function PortalHome({
 }: {
   data: Data;
   en: boolean;
-  onGo: (p: string,filter?:string) => void;
+  onGo: (p: string, filter?: string) => void;
   compact?: boolean;
 }) {
   const T = (zh: string, eng: string) => (en ? eng : zh),
     c = data.customers?.[0],
     orders = (data.orders || []).filter((o) => o.status !== "cancelled"),
-    quotes = (data.quotes || []).filter((q) => q.status === "approved" && q.published && q.valid>=businessDay());
+    quotes = (data.quotes || []).filter(
+      (q) => q.status === "approved" && q.published && q.valid >= businessDay(),
+    );
   if (compact)
     return (
       <details className="portal-account">
@@ -60,14 +62,14 @@ export function PortalHome({
           )}
         </p>
         <div className="actions">
-          <button className="btn" onClick={() => onGo("quotes","可确认")}>
+          <button className="btn" onClick={() => onGo("quotes", "可确认")}>
             {T("查看报价", "View quotes")} ({quotes.length})
           </button>
-          <button className="btn" onClick={() => onGo("orders","confirmed")}>
+          <button className="btn" onClick={() => onGo("orders", "confirmed")}>
             {T("履约中订单", "Active orders")} (
             {orders.filter((o) => o.status === "confirmed").length})
           </button>
-          <button className="btn" onClick={() => onGo("orders","completed")}>
+          <button className="btn" onClick={() => onGo("orders", "completed")}>
             {T("已完成合作", "Completed")} (
             {orders.filter((o) => o.status === "completed").length})
           </button>
@@ -103,17 +105,17 @@ export function PortalHome({
           {c?.currency}
         </p>
         <div>
-          <button onClick={() => onGo("quotes","可确认")}>
+          <button onClick={() => onGo("quotes", "可确认")}>
             <strong>{quotes.length}</strong>
             {T("可确认报价", "Open quotes")}
           </button>
-          <button onClick={() => onGo("orders","confirmed")}>
+          <button onClick={() => onGo("orders", "confirmed")}>
             <strong>
               {orders.filter((o) => o.status === "confirmed").length}
             </strong>
             {T("履约中订单", "Active orders")}
           </button>
-          <button onClick={() => onGo("orders","completed")}>
+          <button onClick={() => onGo("orders", "completed")}>
             <strong>
               {orders.filter((o) => o.status === "completed").length}
             </strong>
@@ -139,13 +141,14 @@ const date = (v?: string) =>
 function stageText(o: Row) {
   if (o.status === "cancelled") return "已取消";
   if (o.status === "completed") return "已完成";
+  if (o.items.every((i: any) => i.delivered >= i.qty)) return "已签收待尾款";
   if (!o.released)
     return o.paid >= (o.total * o.depositPct) / 100
       ? "待生产释放"
       : "待收预付款";
-  if (o.items.every((i: any) => i.delivered >= i.qty)) return "已签收待尾款";
   if (o.items.some((i: any) => i.shipped > 0)) return "运输 / 分批发货";
-  if (o.items.every((i: any) => i.produced + (i.reservedStock || 0) >= i.qty)) return "待发运";
+  if (o.items.every((i: any) => i.produced + (i.reservedStock || 0) >= i.qty))
+    return "待发运";
   return "生产 / 备货";
 }
 export function orderStage(o: Row, en = false) {
@@ -166,25 +169,39 @@ export function orderStage(o: Row, en = false) {
 export function Stats({
   items,
 }: {
-  items: { label: string; value: React.ReactNode; hint: string; icon?: any }[];
+  items: {
+    label: string;
+    value: React.ReactNode;
+    hint: string;
+    icon?: any;
+    onClick?: () => void;
+  }[];
 }) {
   return (
     <div
       className="crm-stats"
       style={{ gridTemplateColumns: `repeat(${items.length},minmax(0,1fr))` }}
     >
-      {items.map(({ label, value, hint, icon: Icon = FileText }) => (
-        <div className="card crm-stat" key={label}>
-          <div className="stat-label">
-            {label}
-            <span>
-              <Icon size={19} />
-            </span>
-          </div>
-          <strong>{value}</strong>
-          <small>{hint}</small>
-        </div>
-      ))}
+      {items.map(({ label, value, hint, icon: Icon = FileText, onClick }) => {
+        const Tag = onClick ? "button" : "div";
+        return (
+          <Tag
+            className="card crm-stat"
+            key={label}
+            onClick={onClick}
+            style={{ textAlign: "left" }}
+          >
+            <div className="stat-label">
+              {label}
+              <span>
+                <Icon size={19} />
+              </span>
+            </div>
+            <strong>{value}</strong>
+            <small>{hint}</small>
+          </Tag>
+        );
+      })}
     </div>
   );
 }
@@ -306,18 +323,30 @@ export function Customers({
         items={[
           {
             label: "客户总数",
+            onClick: () => {
+              setQuery("");
+              setStatus("all");
+            },
             value: customers.length,
             hint: "当前授权范围内的客户档案",
             icon: Users,
           },
           {
             label: "已成交客户",
+            onClick: () => {
+              setQuery("");
+              setStatus("won");
+            },
             value: customers.filter(won).length,
             hint: "至少有一笔非取消正式订单",
             icon: Check,
           },
           {
             label: "维护已到期",
+            onClick: () => {
+              setQuery("");
+              setStatus("due");
+            },
             value: customers.filter(overdue).length,
             hint: "日常维护与订单跟进独立计时",
             icon: Clock,
@@ -645,7 +674,7 @@ export function Overview({
   en = false,
 }: {
   data: Data;
-  onGo: (s: string,filter?:string) => void;
+  onGo: (s: string, filter?: string) => void;
   onOrder: (o: Row) => void;
   onTask: (n: Row) => void;
   en?: boolean;
@@ -658,19 +687,66 @@ export function Overview({
   const total = os.reduce((s, o) => s + o.total, 0),
     paid = os.reduce((s, o) => s + o.paid, 0),
     tasks = (data.notifications || []).filter((n) => !n.resolved);
+  const [metricRows, setMetricRows] = useState<{
+    title: string;
+    rows: React.ReactNode[][];
+  } | null>(null);
+  const drill = (
+    title: string,
+    records: Row[],
+    value: (r: Row) => React.ReactNode,
+  ) => setMetricRows({ title, rows: records.map((r) => [r.id, value(r)]) });
+  const posted = data.cashEntries || [];
+  const recordedReceipts = new Set(
+    posted.filter((e) => e.action === "receipt-verify").map((e) => e.receipt),
+  );
+  const cashMovements = [
+    ...posted,
+    ...(data.receipts || [])
+      .filter(
+        (r) =>
+          !recordedReceipts.has(r.id) &&
+          (r.status === "verified" ||
+            (r.status === "reversed" && r.reversedAt)),
+      )
+      .flatMap((r) => [
+        { currency: r.currency, effectiveDate: r.receivedAt, amount: r.amount },
+        ...(r.status === "reversed" &&
+        !posted.some(
+          (e) => e.receipt === r.id && e.action === "receipt-reverse",
+        )
+          ? [
+              {
+                currency: r.currency,
+                effectiveDate: r.reversedAt,
+                amount: -r.amount,
+              },
+            ]
+          : []),
+      ]),
+  ];
   const months = Array.from({ length: 6 }, (_, i) => {
       const d = businessNow();
       d.setDate(1);
       d.setMonth(d.getMonth() - 5 + i);
       const key = d.toISOString().slice(0, 7),
-        rows = os.filter((o) => o.createdAt?.startsWith(key));
+        rows = os.filter((o) =>
+          (o.confirmedAt || o.createdAt)?.startsWith(key),
+        );
       return {
         key,
         total: rows.reduce((s, o) => s + o.total, 0),
-        paid: (data.receipts||[]).filter(r=>r.currency===currency && r.status==="verified" && r.receivedAt?.startsWith(key)).reduce((s,r)=>s+r.amount,0),
+        paid: cashMovements
+          .filter(
+            (r) => r.currency === currency && r.effectiveDate?.startsWith(key),
+          )
+          .reduce((s, r) => s + r.amount, 0),
       };
     }),
-    max = Math.max(1, ...months.map((m) => Math.max(m.total,m.paid)));
+    max = Math.max(
+      1,
+      ...months.map((m) => Math.max(m.total, Math.abs(m.paid))),
+    );
   return (
     <>
       <div className="overview-control">
@@ -693,25 +769,40 @@ export function Overview({
         items={[
           {
             label: T("已确认订单金额", "Confirmed orders"),
+            onClick: () =>
+              drill(T("已确认订单金额", "Confirmed orders"), os, (o) =>
+                fmt(o.total, currency),
+              ),
             value: fmt(total, currency),
             hint: `${os.length} ${T("笔非取消订单", "orders")}`,
             icon: FileText,
           },
           {
             label: T("已核实回款", "Verified payments"),
+            onClick: () =>
+              drill(T("已核实回款", "Verified payments"), os, (o) =>
+                fmt(o.paid, currency),
+              ),
             value: fmt(paid, currency),
             hint: `${T("回款覆盖率", "Payment coverage")} ${total ? ((100 * paid) / total).toFixed(1) : 0}%`,
             icon: Wallet,
           },
           {
             label: T("逾期未结金额", "Overdue balance"),
-            value: fmt(
-              os
-                .filter(
+            onClick: () =>
+              drill(
+                T("逾期未结金额", "Overdue balance"),
+                os.filter(
                   (o) =>
                     o.balanceDue &&
-                    o.balanceDue < businessNow().toISOString().slice(0, 10),
-                )
+                    o.balanceDue < businessDay() &&
+                    o.total > o.paid,
+                ),
+                (o) => fmt(o.total - o.paid, currency),
+              ),
+            value: fmt(
+              os
+                .filter((o) => o.balanceDue && o.balanceDue < businessDay())
                 .reduce((s, o) => s + Math.max(0, o.total - o.paid), 0),
               currency,
             ),
@@ -720,6 +811,10 @@ export function Overview({
           },
           {
             label: T("待处理事项", "Pending tasks"),
+            onClick: () =>
+              drill(T("待处理事项", "Pending tasks"), tasks, (o) =>
+                notificationTitle(o, en),
+              ),
             value: tasks.length,
             hint: T(
               "生产、发货和签收进度",
@@ -729,6 +824,18 @@ export function Overview({
           },
         ]}
       />
+      {metricRows && (
+        <section className="card">
+          <h3>{metricRows.title}</h3>
+          <GridTable
+            heads={[T("记录", "Record"), T("明细", "Value")]}
+            body={metricRows.rows}
+          />
+          <button className="btn" onClick={() => setMetricRows(null)}>
+            {T("收起", "Close")}
+          </button>
+        </section>
+      )}
       <div className="stage-flow">
         {[
           [
@@ -750,7 +857,11 @@ export function Overview({
             "orders",
             T("生产 / 备货", "Production"),
             active.filter(
-              (o) => o.released && o.items.some((i: any) => i.produced+(i.reservedStock||0) < i.qty),
+              (o) =>
+                o.released &&
+                o.items.some(
+                  (i: any) => i.produced + (i.reservedStock || 0) < i.qty,
+                ),
             ).length,
           ],
           [
@@ -770,7 +881,22 @@ export function Overview({
             ).length,
           ],
         ].map(([page, label, n], i) => (
-          <button key={i} onClick={() => onGo(String(page),["new","pending","待释放","待生产","待签收","已签收待尾款"][i])}>
+          <button
+            key={i}
+            onClick={() =>
+              onGo(
+                String(page),
+                [
+                  "new",
+                  "pending",
+                  "待释放",
+                  "待生产",
+                  "待签收",
+                  "已签收待尾款",
+                ][i],
+              )
+            }
+          >
             <small>{label}</small>
             <strong>{n}</strong>
             <span>0{i + 1}</span>
@@ -800,7 +926,10 @@ export function Overview({
                   />
                   <i
                     title={fmt(m.paid, currency)}
-                    style={{ height: `${(m.paid / max) * 100}%` }}
+                    style={{
+                      height: `${(Math.abs(m.paid) / max) * 100}%`,
+                      ...(m.paid < 0 ? { background: "#b8433e" } : {}),
+                    }}
                   />
                 </div>
                 <small>
@@ -812,7 +941,12 @@ export function Overview({
           </div>
           <div className="chart-legend">
             <span>● {T("订单金额", "Orders")}</span>
-            <span>● {T("当月实际到账", "Received")}</span>
+            <span>● {T("当月到账净额", "Net receipts")}</span>
+            {months.some((m) => m.paid < 0) && (
+              <span style={{ color: "#b8433e" }}>
+                ● {T("净冲正", "Net reversals")}
+              </span>
+            )}
           </div>
           <details className="chart-details">
             <summary>{T("查看每月金额明细", "View monthly amounts")}</summary>
@@ -829,7 +963,7 @@ export function Overview({
                   <tr>
                     <th scope="col">{T("月份", "Month")}</th>
                     <th scope="col">{T("订单金额", "Orders")}</th>
-                    <th scope="col">{T("当月实际到账", "Received")}</th>
+                    <th scope="col">{T("当月到账净额", "Net receipts")}</th>
                   </tr>
                 </thead>
                 <tbody>

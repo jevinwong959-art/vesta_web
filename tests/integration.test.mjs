@@ -1,5 +1,9 @@
-import {PDFDocument} from "pdf-lib";
-async function validPdf(){const doc=await PDFDocument.create();doc.addPage();return Buffer.from(await doc.save()).toString("base64");}
+import { PDFDocument } from "pdf-lib";
+async function validPdf() {
+  const doc = await PDFDocument.create();
+  doc.addPage();
+  return Buffer.from(await doc.save()).toString("base64");
+}
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -54,6 +58,7 @@ before(async () => {
       ...process.env,
       DATABASE_URL: base.toString(),
       PORT: "3199",
+      VESTA_DEMO_SEED: "true",
       FX_AUTO: "false",
       UPLOAD_DIR: ".local/test-uploads",
     },
@@ -647,6 +652,7 @@ test("API process restart retains business records and sessions", async () => {
       ...process.env,
       DATABASE_URL: base.toString(),
       PORT: "3199",
+      VESTA_DEMO_SEED: "true",
       FX_AUTO: "false",
       UPLOAD_DIR: ".local/test-uploads",
     },
@@ -1226,12 +1232,19 @@ test("self registration creates isolated customers, rejects privilege injection 
   );
   assert.deepEqual(responses.map((r) => r.status).sort(), [201, 400]);
   async function verify(username) {
-    const message=(await request("owner","data/mails")).find(m=>m.recipient===username && m.subject.includes("Verify"));
-    const token=new URL(message.body).searchParams.get("verify");
-    await request(null,"register/verify",{token},201);
-    await request(null,"register/verify",{token},400);
+    const message = (await request("owner", "data/mails")).find(
+      (m) => m.recipient === username && m.subject.includes("Verify"),
+    );
+    const token = new URL(message.body).searchParams.get("verify");
+    await request(null, "register/verify", { token }, 201);
+    await request(null, "register/verify", { token }, 400);
   }
-  await request(null,"login",{username:body.username,password:body.password},401);
+  await request(
+    null,
+    "login",
+    { username: body.username, password: body.password },
+    401,
+  );
   await verify(body.username);
   const r = await fetch(url + "login", {
     method: "POST",
@@ -1356,88 +1369,459 @@ test("recovery rejects expired and disabled credentials and concurrent reuse rev
 });
 
 test("customer writes, portal fields and delegated approval enforce identity", async () => {
-  await act("sales","follow-create",{customer:"C-001",entity:"C-002",kind:"customers",note:"fictional cross-client write",next:"2099-01-01"},403);
-  const company = (await request("buyer","data/customers"))[0];
-  for (const field of ["owner","next","tags","tier"]) assert(!Object.hasOwn(company,field));
-  const q=await act("manager","quote-save",{customer:"C-001",currency:"CNY",items:[{product:"P-001",qty:100,price:48}],depositPct:30,valid:"2099-01-01",eta:"2099-02-01"});
-  await act("sales","quote-submit",{id:q.id});
-  await act("manager","quote-decide",{id:q.id,approve:true,note:"created this"},403);
+  await act(
+    "sales",
+    "follow-create",
+    {
+      customer: "C-001",
+      entity: "C-002",
+      kind: "customers",
+      note: "fictional cross-client write",
+      next: "2099-01-01",
+    },
+    403,
+  );
+  const company = (await request("buyer", "data/customers"))[0];
+  for (const field of ["owner", "next", "tags", "tier"])
+    assert(!Object.hasOwn(company, field));
+  const q = await act("manager", "quote-save", {
+    customer: "C-001",
+    currency: "CNY",
+    items: [{ product: "P-001", qty: 100, price: 48 }],
+    depositPct: 30,
+    valid: "2099-01-01",
+    eta: "2099-02-01",
+  });
+  await act("sales", "quote-submit", { id: q.id });
+  await act(
+    "manager",
+    "quote-decide",
+    { id: q.id, approve: true, note: "created this" },
+    403,
+  );
 });
 
-test("cancellation, deposit reversal, stock reservations and allocation entries",async()=>{
-  async function sale(){
-    const q=await act("sales","quote-save",{customer:"C-001",currency:"CNY",items:[{product:"P-001",qty:100,price:48}],depositPct:30,valid:"2099-01-01",eta:"2099-02-01"});
-    await act("sales","quote-submit",{id:q.id});
-    for(const actor of (await request("owner","detail/quotes/"+q.id)).approvers) await act(actor,"quote-decide",{id:q.id,approve:true,note:"approved"});
-    await act("sales","quote-publish",{id:q.id}); return act("buyer","quote-accept",{id:q.id});
+test("cancellation, deposit reversal, stock reservations and allocation entries", async () => {
+  async function sale() {
+    const q = await act("sales", "quote-save", {
+      customer: "C-001",
+      currency: "CNY",
+      items: [{ product: "P-001", qty: 100, price: 48 }],
+      depositPct: 30,
+      valid: "2099-01-01",
+      eta: "2099-02-01",
+    });
+    await act("sales", "quote-submit", { id: q.id });
+    for (const actor of (await request("owner", "detail/quotes/" + q.id))
+      .approvers)
+      await act(actor, "quote-decide", {
+        id: q.id,
+        approve: true,
+        note: "approved",
+      });
+    await act("sales", "quote-publish", { id: q.id });
+    return act("buyer", "quote-accept", { id: q.id });
   }
-  const cancelled=await sale(), active=await sale();
-  const payment=async(o)=>act("sales","receipt-create",{transaction:randomUUID(),currency:"CNY",amount:2000,allocations:[{order:o.id,amount:1440}],note:"deposit"});
-  const stale=await payment(cancelled);
-  await act("manager","order-cancel",{id:cancelled.id,reason:"cancel"});
-  await act("owner","receipt-verify",{id:stale.id},400);
-  const r=await payment(active);
-  await act("owner","receipt-verify",{id:r.id});
-  const extra={id:r.id,order:active.id,amount:50,key:randomUUID()};
-  await act("owner","receipt-allocate",extra);
-  await act("owner","receipt-allocate",{...extra,amount:51},400);
-  await act("manager","order-release",{id:active.id});
-  const batch={id:active.id,product:"P-001",qty:20,key:randomUUID()};
-  await act("manager","stock-reserve",batch);
-  await act("manager","stock-reserve",{...batch,qty:21},400);
-  await act("manager","order-ship",{...batch,key:randomUUID(),carrier:"fixture",tracking:"test"});
-  await act("owner","receipt-unallocate",{...extra,key:randomUUID(),amount:60,reason:"correct allocation"});
-  await act("manager","order-produce",{...batch,key:randomUUID()},400);
-  const current=await request("owner","detail/orders/"+active.id);
-  assert.equal(current.paid,1430); assert.equal(current.released,false);
-  assert.equal(current.items[0].shipped,20); assert.equal(current.items[0].produced,0);
+  const cancelled = await sale(),
+    active = await sale();
+  const payment = async (o) =>
+    act("sales", "receipt-create", {
+      transaction: randomUUID(),
+      currency: "CNY",
+      amount: 2000,
+      allocations: [{ order: o.id, amount: 1440 }],
+      note: "deposit",
+    });
+  const stale = await payment(cancelled);
+  await act("manager", "order-cancel", { id: cancelled.id, reason: "cancel" });
+  await act("owner", "receipt-verify", { id: stale.id }, 400);
+  const r = await payment(active);
+  await act("owner", "receipt-verify", { id: r.id });
+  const extra = { id: r.id, order: active.id, amount: 50, key: randomUUID() };
+  await act("owner", "receipt-allocate", extra);
+  await act("owner", "receipt-allocate", { ...extra, amount: 51 }, 400);
+  await act("manager", "order-release", { id: active.id });
+  const batch = { id: active.id, product: "P-001", qty: 20, key: randomUUID() };
+  await act("manager", "stock-reserve", batch);
+  await act("manager", "stock-reserve", { ...batch, qty: 21 }, 400);
+  await act("manager", "order-ship", {
+    ...batch,
+    key: randomUUID(),
+    carrier: "fixture",
+    tracking: "test",
+  });
+  await act("owner", "receipt-unallocate", {
+    ...extra,
+    key: randomUUID(),
+    amount: 60,
+    reason: "correct allocation",
+  });
+  await act("manager", "order-produce", { ...batch, key: randomUUID() }, 400);
+  const current = await request("owner", "detail/orders/" + active.id);
+  assert.equal(current.paid, 1430);
+  assert.equal(current.released, false);
+  assert.equal(current.items[0].shipped, 20);
+  assert.equal(current.items[0].produced, 0);
+  const reverse = {
+    id: r.id,
+    key: randomUUID(),
+    reason: "Duplicated bank posting",
+  };
+  const [first, second] = await Promise.all([
+    act("owner", "receipt-reverse", reverse),
+    act("owner", "receipt-reverse", reverse),
+  ]);
+  assert.deepEqual(first, second);
+  const cash = (await request("owner", "data/cashEntries")).filter(
+    (e) => e.receipt === r.id,
+  );
+  assert.deepEqual(
+    cash.map((e) => e.amount).sort((a, b) => a - b),
+    [-2000, 2000],
+  );
+  await act(
+    "owner",
+    "receipt-reverse",
+    { ...reverse, reason: "Different instruction" },
+    400,
+  );
+  const entries = (await request("owner", "data/paymentEntries")).filter(
+    (e) => e.receipt === r.id,
+  );
+  assert.equal(
+    entries.reduce((sum, e) => sum + e.amount, 0),
+    0,
+  );
 });
 
-test("formal PDFs download in both languages and malformed signed files are rejected",async()=>{
-  const q=(await request("buyer","data/quotes")).find(q=>q.status==="accepted");
-  for(const lang of ["zh","en"]){
-    const response=await fetch(url+"quotes/"+q.id+"/document.pdf?lang="+lang,{headers:{Cookie:users.buyer.cookie}});
-    assert.equal(response.status,200); assert((await PDFDocument.load(await response.arrayBuffer())).getPageCount()>0);
+test("formal PDFs download in both languages and malformed signed files are rejected", async () => {
+  const q = (await request("buyer", "data/quotes")).find(
+    (q) => q.status === "accepted",
+  );
+  for (const lang of ["zh", "en"]) {
+    const response = await fetch(
+      url + "quotes/" + q.id + "/document.pdf?lang=" + lang,
+      { headers: { Cookie: users.buyer.cookie } },
+    );
+    assert.equal(response.status, 200);
+    assert(
+      (await PDFDocument.load(await response.arrayBuffer())).getPageCount() > 0,
+    );
   }
-  await request("sales","contracts",{order:order.id,name:"invalid.pdf",content:Buffer.from("%PDF-audit").toString("base64"),status:"signed",signedAt:"2026-11-01"},400);
-  await request("sales","contracts",{order:order.id,name:"missing-date.pdf",content:await validPdf(),status:"signed"},400);
-  const signed=await request("sales","contracts",{order:order.id,name:"signed.pdf",content:await validPdf(),status:"signed",signedAt:"2026-11-01"},201);
-  assert.equal(signed.signedBy,"sales");assert.equal(signed.pages,1);
-  await act("manager","product-listing",{id:"P-001",listed:false});
-  assert(!(await request("buyer","data/products")).some(p=>p.id==="P-001"));
-  await act("buyer","inquiry-create",{items:[{product:"P-001",qty:100}],eta:"2099-01-01"},400);
+  await request(
+    "sales",
+    "contracts",
+    {
+      order: order.id,
+      name: "invalid.pdf",
+      content: Buffer.from("%PDF-audit").toString("base64"),
+      status: "signed",
+      signedAt: "2026-11-01",
+    },
+    400,
+  );
+  await request(
+    "sales",
+    "contracts",
+    {
+      order: order.id,
+      name: "missing-date.pdf",
+      content: await validPdf(),
+      status: "signed",
+    },
+    400,
+  );
+  const signed = await request(
+    "sales",
+    "contracts",
+    {
+      order: order.id,
+      name: "signed.pdf",
+      content: await validPdf(),
+      status: "signed",
+      signedAt: "2026-11-01",
+    },
+    201,
+  );
+  assert.equal(signed.signedBy, "sales");
+  assert.equal(signed.pages, 1);
+  await act("manager", "product-listing", { id: "P-001", listed: false });
+  assert(
+    !(await request("buyer", "data/products")).some((p) => p.id === "P-001"),
+  );
+  await act(
+    "buyer",
+    "inquiry-create",
+    { items: [{ product: "P-001", qty: 100 }], eta: "2099-01-01" },
+    400,
+  );
 });
 
-test("company invitations bind email and company and reject replay",async()=>{
-  const email="colleague@audit.example";
-  await request("sales","invites",{customer:"C-002",email},403);
-  await request("sales","invites",{customer:"C-001",email},201);
-  const messages=()=>request("owner","data/mails");
-  const invitation=new URL((await messages()).find(m=>m.recipient===email).body).searchParams.get("invite");
-  const body={username:"colleague",name:"Demo buyer",company:"Untrusted company",password:"Fictional12345!",email,invite:invitation};
-  await request(null,"register",{...body,email:"other@audit.example"},400);
-  await request(null,"register",body,201);
-  const token=new URL((await messages()).find(m=>m.recipient==="colleague").body).searchParams.get("verify");
-  await request(null,"register/verify",{token},201);
-  const user=await request(null,"login",{username:body.username,password:body.password},201);
-  assert.equal(user.customer,"C-001");
-  await request(null,"register",{...body,username:"replayed"},400);
-  assert((await request("buyer","data/notifications")).some(n=>n.kind==="contracts"));
-  assert(!(await request("buyer2","data/notifications")).some(n=>n.customer==="C-001"));
+test("company invitations bind email and company and reject replay", async () => {
+  const email = "colleague@audit.example";
+  await request("sales", "invites", { customer: "C-002", email }, 403);
+  await request("sales", "invites", { customer: "C-001", email }, 201);
+  const messages = () => request("owner", "data/mails");
+  const invitation = new URL(
+    (await messages()).find((m) => m.recipient === email).body,
+  ).searchParams.get("invite");
+  const body = {
+    username: "colleague",
+    name: "Demo buyer",
+    company: "Untrusted company",
+    password: "Fictional12345!",
+    email,
+    invite: invitation,
+  };
+  await request(
+    null,
+    "register",
+    { ...body, email: "other@audit.example" },
+    400,
+  );
+  const digest = (await import("../dist/server/auth.js")).digest;
+  const expire = (delta) =>
+    client.query(
+      "UPDATE records SET data=data || $1::jsonb WHERE kind='invites' AND id=$2",
+      [JSON.stringify({ expires: Date.now() + delta }), digest(invitation)],
+    );
+  await expire(-1000);
+  await request(null, "register", body, 400);
+  await expire(86400000);
+  await request(null, "register", body, 201);
+  const token = new URL(
+    (await messages()).find((m) => m.recipient === "colleague").body,
+  ).searchParams.get("verify");
+  await request(null, "register/verify", { token }, 201);
+  const user = await request(
+    null,
+    "login",
+    { username: body.username, password: body.password },
+    201,
+  );
+  assert.equal(user.customer, "C-001");
+  await request(null, "register", { ...body, username: "replayed" }, 400);
+  assert(
+    (await request("buyer", "data/notifications")).some(
+      (n) => n.kind === "contracts",
+    ),
+  );
+  assert(
+    !(await request("buyer2", "data/notifications")).some(
+      (n) => n.customer === "C-001",
+    ),
+  );
 });
 
-test("historical orders, opening stock and receivables reconcile under retries",async()=>{
-  async function post(kind,content){
-    const job=await request("owner","imports/"+kind+"/preview",{content},201);
-    assert(job.rows.every(r=>!r.errors.length),JSON.stringify(job.rows));
-    for(let i=0;i<2;i++)await request("owner","imports/"+job.id+"/commit",{},201);
+test("historical orders, opening stock and receivables reconcile under retries", async () => {
+  async function post(kind, content) {
+    const job = await request(
+      "owner",
+      "imports/" + kind + "/preview",
+      { content },
+      201,
+    );
+    assert(
+      job.rows.every((r) => !r.errors.length),
+      JSON.stringify(job.rows),
+    );
+    for (let i = 0; i < 2; i++)
+      await request("owner", "imports/" + job.id + "/commit", {}, 201);
   }
-  await post("openingStock","sku,quantity,asOf\nTEST-IMPORT,250,2026-10-01");
-  const cols="externalId,customerExternalId,sku,qty,price,currency,confirmedAt,eta,balanceDue,depositPct,delivered";
-  const values="100,48,CNY,2026-10-01,2026-10-20,2026-10-27,30,100";
-  await post("orders",cols+"\nHIST-01,C-001,TEST-IMPORT,"+values+"\nHIST-01,C-001,VT-TM500,"+values);
-  await post("openingAR","orderExternalId,outstanding,asOf\nHIST-01,3360,2026-10-31");
-  const o=(await request("owner","data/orders")).find(o=>o.externalId==="HIST-01");
-  assert.equal(o.total,9600);assert.equal(o.paid,6240);assert.equal(o.items.length,2);
-  assert.equal((await request("owner","data/products")).find(p=>p.sku==="TEST-IMPORT").stock,250);
+  await post("openingStock", "sku,quantity,asOf\nTEST-IMPORT,250,2026-10-01");
+  const cols =
+    "externalId,customerExternalId,sku,qty,price,currency,confirmedAt,eta,balanceDue,depositPct,delivered";
+  const values = "100,48,CNY,2026-10-01,2026-10-20,2026-10-27,30,100";
+  await post(
+    "orders",
+    cols +
+      "\nHIST-01,C-001,TEST-IMPORT," +
+      values +
+      "\nHIST-01,C-001,VT-TM500," +
+      values,
+  );
+  await post(
+    "openingAR",
+    "orderExternalId,outstanding,asOf\nHIST-01,3360,2026-10-31",
+  );
+  const o = (await request("owner", "data/orders")).find(
+    (o) => o.externalId === "HIST-01",
+  );
+  assert.equal(o.total, 9600);
+  assert.equal(o.paid, 6240);
+  assert.equal(o.items.length, 2);
+  assert.equal(
+    (await request("owner", "data/products")).find(
+      (p) => p.sku === "TEST-IMPORT",
+    ).stock,
+    250,
+  );
+});
+
+test("new teams exclude other owners and exported orders and attachments", async () => {
+  await request(
+    "owner",
+    "users",
+    {
+      username: "manager_new",
+      name: "Other team",
+      role: "manager",
+      team: "isolated",
+      password: "FixturePass2026!",
+    },
+    201,
+  );
+  const resp = await fetch(url + "login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username: "manager_new",
+      password: "FixturePass2026!",
+    }),
+  });
+  users.isolated = {
+    ...(await resp.json()),
+    cookie: resp.headers.get("set-cookie").split(";")[0],
+  };
+  for (const kind of ["customers", "orders", "quotes", "receipts", "contracts"])
+    assert.deepEqual(await request("isolated", "data/" + kind), []);
+  const file = (await request("owner", "data/contracts")).find((r) => r.bytes);
+  assert.equal(
+    (
+      await fetch(url + "contracts/" + file.id + "/download", {
+        headers: { Cookie: users.isolated.cookie },
+      })
+    ).status,
+    403,
+  );
+  const csv = await (
+    await fetch(url + "export/orders", {
+      headers: { Cookie: users.isolated.cookie },
+    })
+  ).text();
+  assert.equal(csv.trim().split("\n").length, 1);
+});
+test("long quotations paginate in Chinese and English", async () => {
+  const { quotationPdf } = await import("../dist/server/quotation.js");
+  const { getDocument } = await import("pdfjs-dist/legacy/build/pdf.mjs");
+  const quote = {
+    id: "MULTIPAGE",
+    revision: 1,
+    currency: "CNY",
+    customerSnapshot: {
+      name: "多页虚构客户".repeat(18),
+      en: "Fictional buyer ".repeat(18),
+    },
+    items: Array.from({ length: 65 }, (_, i) => ({
+      sku: "SKU-" + i,
+      name: "虚构商品",
+      en: "Sample product",
+      spec: "测试规格 ".repeat(15),
+      specEn: "Specifications ".repeat(10),
+      qty: 100,
+      price: 48,
+      cost: 39876,
+    })),
+    total: 312000,
+    taxNotes: "TAX-NOTE-END",
+    note: "FINAL-CLAUSE",
+    internal: "SECRET-APPROVAL",
+  };
+  for (const en of [false, true]) {
+    const bytes = await quotationPdf(quote, en);
+    const loading = getDocument({
+      data: new Uint8Array(bytes),
+      useSystemFonts: true,
+    });
+    const pdf = await loading.promise;
+    assert(pdf.numPages > 1);
+    let content = "";
+    for (let i = 1; i <= pdf.numPages; i++) {
+      const page = await pdf.getPage(i);
+      content += (await page.getTextContent()).items
+        .map((t) => t.str)
+        .join(" ");
+    }
+    for (const expected of ["SKU-0", "SKU-64", "FINAL-CLAUSE", "TAX-NOTE-END"])
+      assert(content.includes(expected));
+    assert(!content.includes("39876") && !content.includes("SECRET-APPROVAL"));
+    await loading.destroy();
+  }
+});
+
+test("last available stock is reserved once and invalid split verification rolls back", async () => {
+  async function sale() {
+    const q = await act("sales", "quote-save", {
+      customer: "C-001",
+      currency: "CNY",
+      items: [{ product: "P-002", qty: 50, price: 128 }],
+      depositPct: 0,
+      valid: "2099-01-01",
+      eta: "2099-02-01",
+    });
+    const pending = await act("sales", "quote-submit", { id: q.id });
+    for (const actor of pending.approvers)
+      await act(actor, "quote-decide", {
+        id: q.id,
+        approve: true,
+        note: "checked",
+      });
+    await act("sales", "quote-publish", { id: q.id });
+    return act("buyer", "quote-accept", { id: q.id });
+  }
+  const [a, b] = [await sale(), await sale()];
+  const p = (await request("owner", "data/products")).find(
+    (p) => p.id === "P-002",
+  );
+  if (p.stock - p.reserved !== 50) {
+    const adjust = await act("manager", "adjustment-create", {
+      product: p.id,
+      qty: 50 - (p.stock - p.reserved),
+      reason: "fixture count",
+    });
+    await act("owner", "adjustment-approve", { id: adjust.id });
+  }
+  for (const o of [a, b]) await act("manager", "order-release", { id: o.id });
+  const user = users.manager;
+  const attempts = await Promise.all(
+    [a, b].map((o) =>
+      fetch(url + "actions/stock-reserve", {
+        method: "POST",
+        headers: {
+          Cookie: user.cookie,
+          "X-CSRF-Token": user.csrf,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          id: o.id,
+          product: p.id,
+          qty: 50,
+          key: randomUUID(),
+        }),
+      }),
+    ),
+  );
+  assert.deepEqual(attempts.map((r) => r.status).sort(), [201, 400]);
+  const winner = attempts[0].ok ? a : b,
+    loser = attempts[0].ok ? b : a;
+  const r = await act("sales", "receipt-create", {
+    transaction: randomUUID(),
+    currency: "CNY",
+    amount: 200,
+    allocations: [
+      { order: winner.id, amount: 100 },
+      { order: loser.id, amount: 100 },
+    ],
+    note: "fixture",
+  });
+  await act("owner", "order-cancel", {
+    id: loser.id,
+    reason: "cancel before verification",
+  });
+  await act("owner", "receipt-verify", { id: r.id }, 400);
+  assert.equal((await request("owner", "detail/orders/" + winner.id)).paid, 0);
+  assert.equal(
+    (await request("owner", "detail/receipts/" + r.id)).status,
+    "pending",
+  );
 });

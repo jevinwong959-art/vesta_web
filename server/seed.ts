@@ -1,7 +1,22 @@
 import { pool, transaction } from "./db";
 import { hashPassword } from "./auth";
+export const defaultRules = {
+  id: "rules",
+  orderDays: 3,
+  quoteDays: 3,
+  customerProspect: 7,
+  customerActive: 30,
+  escalationDays: 2,
+  approvalHours: 24,
+  riskAmount: 100000,
+  discount: 0.9,
+  margin: 0.2,
+  depositPct: 30,
+};
 export async function seed() {
   await transaction(async (db) => {
+    if (await db.get("settings", "installation"))
+      throw Error("Operating database cannot initialize demo users");
     const migrated = await db.client.query(
       "UPDATE users SET role=CASE WHEN role IN ('finance','admin') THEN 'owner' ELSE 'manager' END WHERE role IN ('finance','admin','warehouse') RETURNING id,role",
     );
@@ -150,19 +165,7 @@ export async function seed() {
       fetchedAt: new Date().toISOString(),
       simulated: true,
     });
-    await db.put("settings", {
-      id: "rules",
-      orderDays: 3,
-      quoteDays: 3,
-      customerProspect: 7,
-      customerActive: 30,
-      escalationDays: 2,
-      approvalHours: 24,
-      riskAmount: 100000,
-      discount: 0.9,
-      margin: 0.2,
-      depositPct: 30,
-    });
+    await db.put("settings", defaultRules);
     await db.audit("system", "seed fictional demo", "initial");
   });
 }

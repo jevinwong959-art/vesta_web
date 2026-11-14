@@ -137,7 +137,7 @@ const pageDescriptions: Record<string, string> = {
   contracts: "以订单归档合同与版本，授权查看和下载。",
   notifications: "客户维护、报价审批、订单交付与尾款提醒；已读不等于完成跟进。",
   rates: "每日参考汇率自动查询，保留来源、数据日期和版本；历史单据保持锁定。",
-  mails: "本地邮件捕获箱，查看提醒与账号邮件。不会向真实客户发送。",
+  mails: "查看提醒、账号邮件、投递结果与重试状态。",
   audits: "追溯每次业务操作的时间、操作者和关联对象。",
   settings: "管理、经理、销售、客户四类角色，各司其职，独立审批。",
 };
@@ -169,24 +169,28 @@ const navigation = [
   ["contracts", "合同档案", "Contracts", FileText],
   ["notifications", "待办与提醒", "Notifications", Bell],
   ["rates", "参考汇率", "Exchange rates", Globe],
-  ["mails", "邮件捕获", "Mail capture", Mail],
+  ["mails", "邮件记录", "Mail delivery", Mail],
   ["audits", "操作审计", "Audit trail", Activity],
   ["data", "数据中心", "Data centre", Search],
   ["profile", "公司资料", "Company profile", Users],
   ["settings", "权限与设置", "Settings", Settings],
 ] as const;
-function productImage(p:Row){
-  return p.photo ? "/api/v1/products/"+encodeURIComponent(p.id)+"/photo" : p.kind || productKinds[p.sku] ? "/products/"+(p.kind || productKinds[p.sku])+".svg" : undefined;
+function productImage(p: Row) {
+  return p.photo
+    ? "/api/v1/products/" + encodeURIComponent(p.id) + "/photo"
+    : p.kind || productKinds[p.sku]
+      ? "/products/" + (p.kind || productKinds[p.sku]) + ".svg"
+      : undefined;
 }
 function App() {
   const [generation, renew] = useState(0);
-  return <Session key={generation} end={() => renew(x => x + 1)} />;
+  return <Session key={generation} end={() => renew((x) => x + 1)} />;
 }
-function Session({end}: {end: () => void}) {
+function Session({ end }: { end: () => void }) {
   const [user, setUser] = useState<User | null>(null),
     [ready, setReady] = useState(false),
     [page, setPage] = useState("dashboard"),
-    [lang, setLang] = useState(localStorage.getItem("vesta-language")||"zh"),
+    [lang, setLang] = useState(localStorage.getItem("vesta-language") || "zh"),
     [data, setData] = useState<Record<string, Row[]>>({}),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
@@ -256,15 +260,28 @@ function Session({end}: {end: () => void}) {
     }
     return payload;
   }
-  const [connected,setConnected]=useState(false);
-  const [lastSync,setLastSync]=useState("");
+  const [connected, setConnected] = useState(false);
+  const [operating, setOperating] = useState(false);
+  const [lastSync, setLastSync] = useState("");
+  const healthRequest = useRef(0);
+  async function checkHealth() {
+    const request = ++healthRequest.current;
+    try {
+      const status = await api("health");
+      if (request === healthRequest.current) setConnected(true);
+      return status;
+    } catch (error) {
+      if (request === healthRequest.current) setConnected(false);
+      throw error;
+    }
+  }
   async function load() {
     if (!user) return;
     const version = ++loadVersion.current;
     const current = () =>
       version === loadVersion.current && user.csrf === activeSession.current;
     try {
-      const health = await api("health");
+      const health = await checkHealth();
       if (!current()) return;
       const kinds = portal
         ? [
@@ -285,6 +302,7 @@ function Session({end}: {end: () => void}) {
             "orders",
             "receipts",
             "paymentEntries",
+            "cashEntries",
             "shipments",
             "contracts",
             "follows",
@@ -308,21 +326,32 @@ function Session({end}: {end: () => void}) {
       if (["owner", "manager", "sales"].includes(user.role))
         next.salesDirectory = await api("sales-directory");
       if (current()) {
+        setOperating(health.mode === "operations");
         setReferenceDate(health.referenceDate);
         setReference(health.referenceDate);
-        setData(next);setConnected(true);setLastSync(new Date().toLocaleString());
+        setData(next);
+        setLastSync(new Date().toLocaleString());
       }
     } catch (error) {
-      if (current()) {setConnected(false);throw error;}
+      if (current()) throw error;
     }
   }
   useEffect(() => {
     fetch("/api/v1/me")
       .then(async (r) => {
-        if (r.ok && !new URLSearchParams(location.search).has("reset"))
+        if (
+          r.ok &&
+          !["reset", "verify", "invite"].some((k) =>
+            new URLSearchParams(location.search).has(k),
+          )
+        )
           setUser(await r.json());
       })
-      .catch(() => setError("无法连接本机服务，请检查服务后重新登录。"))
+      .catch(() =>
+        setError(
+          "无法连接本机服务，请检查服务后重新登录。 / Unable to reach the server. Please try again.",
+        ),
+      )
       .finally(() => setReady(true));
   }, []);
   useEffect(() => {
@@ -336,11 +365,14 @@ function Session({end}: {end: () => void}) {
     let active = true;
     const refreshProducts = async () => {
       try {
+        await checkHealth();
+        if (!active) return;
         const products = await api("data/products");
-        if (active)
+        if (active) {
           setData((previous) =>
             previous.products ? { ...previous, products } : previous,
           );
+        }
       } catch {
         /* Existing values remain visible; explicit refresh reports network failures. */
       }
@@ -510,7 +542,7 @@ function Session({end}: {end: () => void}) {
                   value: s.id,
                   label: s.name,
                 })),
-                value: c?.owner || "sales",
+                value: c?.owner || rows("salesDirectory")[0]?.id,
               },
             ]
           : []),
@@ -534,7 +566,12 @@ function Session({end}: {end: () => void}) {
           required: false,
         },
         { key: "safe", label: "安全库存", type: "number", value: p?.safe || 0 },
-        { key: "warehouse", label: "仓位", value: p?.warehouse || "",required:false },
+        {
+          key: "warehouse",
+          label: "仓位",
+          value: p?.warehouse || "",
+          required: false,
+        },
         ...(user?.role === "owner"
           ? [
               {
@@ -597,7 +634,13 @@ function Session({end}: {end: () => void}) {
     setDetail({ ...order, detailKind: "orders" });
   }
   function openTask(n: Row) {
-    if(n.kind==="contracts"){const c=rows("contracts").find(c=>c.id===n.entity);if(c){setAux({kind:"contracts",row:c});return;}}
+    if (n.kind === "contracts") {
+      const c = rows("contracts").find((c) => c.id === n.entity);
+      if (c) {
+        setAux({ kind: "contracts", row: c });
+        return;
+      }
+    }
     for (const kind of ["customers", "orders", "quotes"]) {
       const row = rows(kind).find((r) => r.id === n.entity);
       if (!row) continue;
@@ -721,7 +764,12 @@ function Session({end}: {end: () => void}) {
           ],
           value: q?.fx?.id || rows("products")[0]?.pricingFx?.id || "",
         },
-        { key:"taxNotes",label:"税费说明 / Taxes",value:q?.taxNotes||"",required:false },
+        {
+          key: "taxNotes",
+          label: "税费说明 / Taxes",
+          value: q?.taxNotes || "",
+          required: false,
+        },
         { key: "terms", label: "贸易条款 / Terms", value: q?.terms || "FOB" },
         { key: "port", label: "装运港 / Port", value: q?.port || "Shanghai" },
         {
@@ -751,16 +799,25 @@ function Session({end}: {end: () => void}) {
     });
   }
   function receipt(o?: Row) {
+    const key = crypto.randomUUID();
     setDetail(null);
     setForm({
       title: T("提交回款线索", "Record receipt"),
-      allocations: [
-        {
-          order: o?.id || orderOptions[0]?.value || "",
-          amount: o ? Math.max(0, o.total - o.paid) : 0,
-        },
-      ],
+      allocations: o
+        ? [
+            {
+              order: o?.id || orderOptions[0]?.value || "",
+              amount: o ? Math.max(0, o.total - o.paid) : 0,
+            },
+          ]
+        : [],
       fields: [
+        {
+          key: "customer",
+          label: "付款客户",
+          options: customerOptions,
+          value: o?.customer,
+        },
         {
           key: "currency",
           label: "币种",
@@ -779,14 +836,22 @@ function Session({end}: {end: () => void}) {
           type: "date",
           value: today(),
         },
-        { key:"settlementRate",label:"实际结算汇率（如有）",required:false,type:"number" },
+        {
+          key: "settlementRate",
+          label: "实际结算汇率（如有）",
+          required: false,
+          type: "number",
+        },
         { key: "transaction", label: "银行交易号 / Transaction ID" },
         { key: "note", label: "说明 / Note", type: "textarea" },
       ],
       submit: (v) =>
         run("receipt-create", {
+          key,
+          customer: v.customer,
           receivedAt: v.receivedAt,
-          transaction: v.transaction,settlementRate:v.settlementRate || undefined,
+          transaction: v.transaction,
+          settlementRate: v.settlementRate || undefined,
           currency: v.currency,
           amount: v.amount,
           note: v.note,
@@ -956,8 +1021,9 @@ function Session({end}: {end: () => void}) {
           : id === "settings"
             ? ["owner", "manager"].includes(user?.role || "")
             : id !== "profile";
-  const go = (id: string, filter="all") => {
+  const go = (id: string, filter = "all") => {
     window.scrollTo({ top: 0 });
+    setSummaryDetail(null);
     setPage(id);
     setQuery("");
     setStatusFilter(filter);
@@ -981,10 +1047,22 @@ function Session({end}: {end: () => void}) {
         )
           .toLowerCase()
           .includes(query.toLowerCase()) &&
-        (statusFilter === "all" || (statusFilter==="可确认" && r.status==="approved" && r.published && r.valid>=today()) ||
-         (kind==="orders" && (statusFilter===r.status || (r.status==="confirmed" && (
-           (statusFilter==="待释放" && !r.released) || (statusFilter==="待生产" && r.released && r.items.some((i:any)=>i.produced+(i.reservedStock||0)<i.qty)) ||
-           (statusFilter==="待签收" && r.items.some((i:any)=>i.shipped>i.delivered)))))) ||
+        (statusFilter === "all" ||
+          (statusFilter === "可确认" &&
+            r.status === "approved" &&
+            r.published &&
+            r.valid >= today()) ||
+          (kind === "orders" &&
+            (statusFilter === r.status ||
+              (r.status === "confirmed" &&
+                ((statusFilter === "待释放" && !r.released) ||
+                  (statusFilter === "待生产" &&
+                    r.released &&
+                    r.items.some(
+                      (i: any) => i.produced + (i.reservedStock || 0) < i.qty,
+                    )) ||
+                  (statusFilter === "待签收" &&
+                    r.items.some((i: any) => i.shipped > i.delivered)))))) ||
           (kind === "products"
             ? page === "inventory"
               ? (r.stock - r.reserved < (r.safe || 0) ? "低库存" : "正常") ===
@@ -994,124 +1072,180 @@ function Session({end}: {end: () => void}) {
               ? orderStage(r) === statusFilter
               : r.status === statusFilter)),
     );
-  const count = (kind: string, status: string) =>
-    rows(kind).filter((r) => r.status === status).length;
+  const [summaryDetail, setSummaryDetail] = useState<{
+    page: string;
+    label: string;
+    heads: string[];
+    cells: any[][];
+  } | null>(null);
   const sum = (kind: string, key: string) =>
     rows(kind).reduce((n, r) => n + Number(r[key] || 0), 0);
-  const metric = (label: string, value: any, hint: string) => ({
+  const numberCard = (
+    label: string,
+    records: Row[],
+    hint: string,
+    field?: string,
+  ) => ({
     label,
-    value,
+    value: records.length,
     hint,
+    onClick: () =>
+      setSummaryDetail({
+        page,
+        label,
+        heads: ["记录", "状态 / 资料"],
+        cells: records.map((r) => [
+          r.id,
+          field ? r[field] : r.name || r.status || r.title || "—",
+        ]),
+      }),
+  });
+  const stock = rows("products"),
+    contracts = rows("contracts"),
+    orders = rows("orders"),
+    notifications = rows("notifications");
+  const ar = orders.filter(
+    (o) =>
+      o.currency === paymentCurrency &&
+      o.status !== "cancelled" &&
+      o.total > o.paid,
+  );
+  const balanceCard = (label: string, records: Row[]) => ({
+    label,
+    hint: "按订单原币统计",
+    value: money(
+      records.reduce((sum, r) => sum + r.total - r.paid, 0),
+      paymentCurrency,
+    ),
+    onClick: () =>
+      setSummaryDetail({
+        page,
+        label,
+        heads: ["订单", "未结余额"],
+        cells: records.map((r) => [r.id, money(r.total - r.paid, r.currency)]),
+      }),
   });
   const summaries: Record<string, any[]> = {
     inquiries: [
-      metric(
-        "全部询价",
-        rows("inquiries").length,
-        "产品快捷入口与本页统一汇总",
+      numberCard("全部询价", rows("inquiries"), "当前授权范围"),
+      numberCard(
+        "待受理",
+        rows("inquiries").filter((r) => r.status === "new"),
+        "等待创建报价",
       ),
-      metric("待受理", count("inquiries", "new"), "等待业务人员创建报价"),
-      metric(
+      numberCard(
         "已报价 / 转订单",
-        count("inquiries", "quoted") + count("inquiries", "ordered"),
-        "按关联业务自动更新",
+        rows("inquiries").filter((r) =>
+          ["quoted", "ordered"].includes(r.status),
+        ),
+        "已有后续业务",
       ),
     ],
     quotes: [
-      metric(
+      numberCard(
         "待发布",
-        rows("quotes").filter((q) => q.status === "approved" && !q.published)
-          .length,
+        rows("quotes").filter((r) => r.status === "approved" && !r.published),
         "已批准，等待对客发布",
       ),
-      metric("待审批", count("quotes", "pending"), "由独立审批人处理"),
-      metric(
+      numberCard(
+        "待审批",
+        rows("quotes").filter((r) => r.status === "pending"),
+        "独立审批",
+      ),
+      numberCard(
         "客户已接受",
-        rows("quotes").filter((q) => q.status === "accepted").length,
-        "等待客户确认",
+        rows("quotes").filter((r) => r.status === "accepted"),
+        "已确认转单",
       ),
     ],
     orders: [
-      metric("履约中", count("orders", "confirmed"), "交付与资金分别追踪"),
-      metric(
-        "待生产释放",
-        rows("orders").filter((o) => o.status === "confirmed" && !o.released)
-          .length,
-        "先核实预付款，再安排生产",
+      numberCard(
+        "履约中",
+        orders.filter((r) => r.status === "confirmed"),
+        "有效订单",
       ),
-      metric("已完成", count("orders", "completed"), "全部签收且应收结清"),
+      numberCard(
+        "待生产释放",
+        orders.filter((r) => r.status === "confirmed" && !r.released),
+        "先核实预付款",
+      ),
+      numberCard(
+        "已完成",
+        orders.filter((r) => r.status === "completed"),
+        "全部签收且应收结清",
+      ),
     ],
     inventory: [
-      metric("库存商品", rows("products").length, "单仓成品库存 SKU"),
-      metric(
-        "实物 / 预留",
-        sum("products", "stock") + " / " + sum("products", "reserved"),
-        "单位：件；预留属于实物库存",
-      ),
-      metric(
+      numberCard("库存商品", stock, "单仓成品库存 SKU", "sku"),
+      {
+        label: "实物 / 预留",
+        hint: "单位：件",
+        value: sum("products", "stock") + " / " + sum("products", "reserved"),
+        onClick: () =>
+          setSummaryDetail({
+            page,
+            label: "库存数量",
+            heads: ["SKU", "实物", "预留", "可用"],
+            cells: stock.map((r) => [
+              r.sku,
+              r.stock,
+              r.reserved,
+              r.stock - r.reserved,
+            ]),
+          }),
+      },
+      numberCard(
         "低库存商品",
-        rows("products").filter((p) => p.stock - p.reserved < (p.safe || 0))
-          .length,
+        stock.filter((p) => p.stock - p.reserved < (p.safe || 0)),
         "可用库存低于安全库存",
+        "sku",
       ),
     ],
     contracts: [
-      metric("合同版本", rows("contracts").length, "按订单归档、保留版本"),
-      metric("已签署", count("contracts", "signed"), "人工登记的签署状态"),
-      metric(
+      numberCard("合同版本", contracts, "按版本统计"),
+      numberCard(
+        "已签署",
+        contracts.filter((r) => r.status === "signed"),
+        "人工登记",
+      ),
+      numberCard(
         "关联订单",
-        new Set(rows("contracts").map((c) => c.order)).size,
-        "附件按客户权限授权下载",
+        orders.filter((o) => contracts.some((c) => c.order === o.id)),
+        "按订单去重",
       ),
     ],
     receipts: [
-      metric(
-        paymentCurrency + " · 待收余额",
-        money(
-          rows("orders")
-            .filter(
-              (o) => o.currency === paymentCurrency && o.status !== "cancelled",
-            )
-            .reduce((s, o) => s + o.total - o.paid, 0),
-          paymentCurrency,
-        ),
-        "按有效订单原币统计",
-      ),
-      metric(
+      balanceCard(paymentCurrency + " · 待收余额", ar),
+      balanceCard(
         "逾期未结金额",
-        money(
-          rows("orders")
-            .filter((o) => o.currency === paymentCurrency && duePayment(o))
-            .reduce((s, o) => s + o.total - o.paid, 0),
-          paymentCurrency,
-        ),
-        "按约定尾款到期日判断",
+        ar.filter((o) => duePayment(o)),
       ),
-      metric(
+      numberCard(
         "待核实线索",
         rows("receipts").filter(
           (r) => r.currency === paymentCurrency && r.status === "pending",
-        ).length,
-        "核实后才计入已收",
+        ),
+        "按原币统计",
       ),
     ],
     notifications: [
-      metric(
+      numberCard(
         "待处理",
-        rows("notifications").filter((n) => !n.resolved).length,
-        "业务处理后自动解除",
+        notifications.filter((n) => !n.resolved),
+        "业务处理后解除",
+        "title",
       ),
-      metric(
+      numberCard(
         "未读",
-        rows("notifications").filter((n) => !n.read && !n.resolved).length,
-        "已读不会重置业务时间",
+        notifications.filter((n) => !n.read && !n.resolved),
+        "当前未读提醒",
+        "title",
       ),
-      metric(
+      numberCard(
         "已升级",
-        rows("notifications").filter(
-          (n) => n.level === "escalation" && !n.resolved,
-        ).length,
-        "逾期提醒升级至管理",
+        notifications.filter((n) => n.level === "escalation" && !n.resolved),
+        "逾期升级提醒",
+        "title",
       ),
     ],
   };
@@ -1130,6 +1264,7 @@ function Session({end}: {end: () => void}) {
           setError("");
           try {
             const logged = await api("login", v);
+            setLang(localStorage.getItem("vesta-language") || "zh");
             setUser(logged);
             setPage(logged.role === "customer" ? "products" : "dashboard");
           } catch (e) {
@@ -1312,7 +1447,12 @@ function Session({end}: {end: () => void}) {
         <div className="side-foot">
           <div className="local-label">
             <span />
-            LOCAL DEMO <small>仅本地 · 虚构数据</small>
+            {operating ? "VESTA CRM" : "LOCAL DEMO"}{" "}
+            <small>
+              {operating
+                ? T("本机运营", "Local operations")
+                : T("仅本地 · 虚构数据", "Local fictional data")}
+            </small>
           </div>
           <div className="profile">
             <span className="avatar">{user.name.slice(0, 1)}</span>
@@ -1394,7 +1534,10 @@ function Session({end}: {end: () => void}) {
             </button>
             <span className="connection">
               <i />
-              {connected?T("本地数据库已连接","Database connected"):T("连接失败，上次同步 ","Connection failed. Last sync ")+(lastSync||"—")}
+              {connected
+                ? T("本地数据库已连接", "Database connected")
+                : T("连接失败，上次同步 ", "Connection failed. Last sync ") +
+                  (lastSync || "—")}
             </span>
             {portal && (
               <>
@@ -1411,7 +1554,11 @@ function Session({end}: {end: () => void}) {
             )}
             <button
               className="btn compact"
-              onClick={() => setLang(en ? "zh" : "en")}
+              onClick={() => {
+                const next = en ? "zh" : "en";
+                localStorage.setItem("vesta-language", next);
+                setLang(next);
+              }}
             >
               <Globe size={15} />
               {en ? "中文" : "EN"}
@@ -1451,7 +1598,26 @@ function Session({end}: {end: () => void}) {
                 </p>
               </div>
               <div className="heading-actions">
-                {page==="customers" && sales && btn("邀请公司联系人",()=>setForm({title:"邀请公司联系人",fields:[{key:"customer",label:"客户公司",options:customerOptions},{key:"email",label:"邀请邮箱",type:"email"}],submit:async v=>{await api("invites",v);await load();setNotice("邀请已加入邮件队列")}}))}
+                {page === "customers" &&
+                  sales &&
+                  btn("邀请公司联系人", () =>
+                    setForm({
+                      title: "邀请公司联系人",
+                      fields: [
+                        {
+                          key: "customer",
+                          label: "客户公司",
+                          options: customerOptions,
+                        },
+                        { key: "email", label: "邀请邮箱", type: "email" },
+                      ],
+                      submit: async (v) => {
+                        await api("invites", v);
+                        await load();
+                        setNotice("邀请已加入邮件队列");
+                      },
+                    }),
+                  )}
                 {page === "settings" &&
                   user.role === "owner" &&
                   btn(
@@ -1465,14 +1631,16 @@ function Session({end}: {end: () => void}) {
                             label: "登录账号（小写字母开头）",
                           },
                           { key: "name", label: "显示姓名" },
-                          {key:"email",label:"账号邮箱",type:"email"},
-                          { key:"team", label:"团队编号", value:"default" },
+                          { key: "email", label: "账号邮箱", type: "email" },
+                          { key: "team", label: "团队编号", value: "default" },
                           {
                             key: "role",
                             label: "角色",
                             options: [
                               { value: "sales", label: "销售" },
-                              { value: "customer", label: "客户门户" },
+                              ...(!operating
+                                ? [{ value: "customer", label: "客户门户" }]
+                                : []),
                               { value: "owner", label: "管理" },
                               { value: "manager", label: "经理" },
                             ],
@@ -1499,7 +1667,7 @@ function Session({end}: {end: () => void}) {
                         submit: async (v) => {
                           const r = await api("users", v);
                           await load();
-                          setNotice("账号已创建，本地邀请已捕获");
+                          setNotice("账号已创建");
                           return r;
                         },
                       }),
@@ -1594,6 +1762,17 @@ function Session({end}: {end: () => void}) {
             />
           )}
           {summaries[page] && !portal && <Stats items={summaries[page]} />}
+          {summaryDetail?.page === page && (
+            <Dialog
+              title={summaryDetail.label}
+              onClose={() => setSummaryDetail(null)}
+            >
+              <ParityTable
+                heads={summaryDetail.heads}
+                rows={summaryDetail.cells}
+              />
+            </Dialog>
+          )}
           {page !== "dashboard" &&
             page !== "customers" &&
             page !== "settings" &&
@@ -1623,7 +1802,16 @@ function Session({end}: {end: () => void}) {
                   <option value="all">
                     {T("全部状态 / 分类", "All states / categories")}
                   </option>
-                  {["confirmed","completed","待释放","待生产","待签收","可确认"].includes(statusFilter)&&<option value={statusFilter}>{statusFilter}</option>}
+                  {[
+                    "confirmed",
+                    "completed",
+                    "待释放",
+                    "待生产",
+                    "待签收",
+                    "可确认",
+                  ].includes(statusFilter) && (
+                    <option value={statusFilter}>{statusFilter}</option>
+                  )}
                   {Array.from(
                     new Set(
                       rows(page === "inventory" ? "products" : page)
@@ -1707,12 +1895,7 @@ function Session({end}: {end: () => void}) {
                 filtered("products").map((p) => [
                   <div className="crm-identity">
                     <span className="product-mini">
-                      <img
-                        src={
-                          productImage(p)
-                        }
-                        alt=""
-                      />
+                      <img src={productImage(p)} alt="" />
                     </span>
                     <div>
                       <strong>{p.name}</strong>
@@ -1760,16 +1943,46 @@ function Session({end}: {end: () => void}) {
                     <button className="btn soft" onClick={() => inquiry(p)}>
                       发起询价
                     </button>
-                    {["owner","manager"].includes(user.role) && <>
-                      {btn(p.listed===false?"上架":"下架",()=>perform("product-listing",{id:p.id,listed:p.listed===false}))}
-                      <label>商品照片<input type="file" accept="image/jpeg,image/png,image/webp" onChange={async e=>{
-                        const file=e.target.files?.[0];if(!file)return;
-                        try {
-                          if(file.size>5*1024*1024)throw Error("图片超过 5 MB");
-                          const content=await new Promise<string>((ok,fail)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(",")[1]);r.onerror=fail;r.readAsDataURL(file)});
-                          await api("products/"+p.id+"/photo",{content});await load();
-                        }catch(err){setError((err as Error).message)}
-                      }}/></label></>}
+                    {["owner", "manager"].includes(user.role) && (
+                      <>
+                        {btn(p.listed === false ? "上架" : "下架", () =>
+                          perform("product-listing", {
+                            id: p.id,
+                            listed: p.listed === false,
+                          }),
+                        )}
+                        <label>
+                          商品照片
+                          <input
+                            type="file"
+                            accept="image/jpeg,image/png,image/webp"
+                            onChange={async (e) => {
+                              const file = e.target.files?.[0];
+                              if (!file) return;
+                              try {
+                                if (file.size > 5 * 1024 * 1024)
+                                  throw Error("图片超过 5 MB");
+                                const content = await new Promise<string>(
+                                  (ok, fail) => {
+                                    const r = new FileReader();
+                                    r.onload = () =>
+                                      ok(String(r.result).split(",")[1]);
+                                    r.onerror = fail;
+                                    r.readAsDataURL(file);
+                                  },
+                                );
+                                await api("products/" + p.id + "/photo", {
+                                  content,
+                                });
+                                await load();
+                              } catch (err) {
+                                setError((err as Error).message);
+                              }
+                            }}
+                          />
+                        </label>
+                      </>
+                    )}
                     {["owner", "manager"].includes(user.role) &&
                       btn("编辑", () => createProduct(p))}
                   </div>,
@@ -1863,10 +2076,13 @@ function Session({end}: {end: () => void}) {
                 <article className="product-card" key={p.id}>
                   <div className={"product-art art-" + (i % 6)}>
                     <img
-                      src={
-                        productImage(p)
+                      src={productImage(p)}
+                      alt={
+                        !productImage(p)
+                          ? T("暂无照片", "No photo")
+                          : (en ? p.en : p.name) +
+                            (p.photo ? "" : T(" 示意图", " illustration"))
                       }
-                      alt={(en ? p.en : p.name) + T(" 示意图", " illustration")}
                     />
                     <span>{p.sku}</span>
                   </div>
@@ -2061,14 +2277,28 @@ function Session({end}: {end: () => void}) {
                   </>,
                   i.eta,
                   badge(i.status),
-                  sales
-                    ? i.status === "new"
-                      ? <>{btn("创建报价", () => quote(undefined, i))}{btn("关闭申请",()=>openForm("关闭申请",[{key:"reason",label:"关闭原因"}],"inquiry-close",{id:i.id}))}</>
-                      : btn("查看关联报价", () => {
-                          go("quotes");
-                          setQuery(i.id);
-                        })
-                    : badge(i.status),
+                  sales ? (
+                    i.status === "new" ? (
+                      <>
+                        {btn("创建报价", () => quote(undefined, i))}
+                        {btn("关闭申请", () =>
+                          openForm(
+                            "关闭申请",
+                            [{ key: "reason", label: "关闭原因" }],
+                            "inquiry-close",
+                            { id: i.id },
+                          ),
+                        )}
+                      </>
+                    ) : (
+                      btn("查看关联报价", () => {
+                        go("quotes");
+                        setQuery(i.id);
+                      })
+                    )
+                  ) : (
+                    badge(i.status)
+                  ),
                 ]),
               )}
             </section>
@@ -2361,7 +2591,57 @@ function Session({end}: {end: () => void}) {
                           () => setAux({ kind: "verify-receipt", row: r }),
                           true,
                         )}
-                      {finance && r.status==="verified" && ["receipt-allocate","receipt-unallocate"].map(action=><React.Fragment key={action}>{btn(action==="receipt-allocate"?"补分配":"部分冲销",()=>openForm(action==="receipt-allocate"?"补分配":"部分冲销",[{key:"order",label:"订单",options:rows("orders").filter(o=>o.customer===r.customer && o.currency===r.currency && (action==="receipt-allocate"?o.status==="confirmed":r.allocations.some((a:any)=>a.order===o.id))).map(o=>({value:o.id,label:o.id}))},{key:"amount",label:"金额",type:"number"},...(action==="receipt-unallocate"?[{key:"reason",label:"冲销原因"}]:[])],action,{id:r.id,key:crypto.randomUUID()}))}</React.Fragment>)}
+                      {finance &&
+                        r.status === "verified" &&
+                        ["receipt-allocate", "receipt-unallocate"].map(
+                          (action) => (
+                            <React.Fragment key={action}>
+                              {btn(
+                                action === "receipt-allocate"
+                                  ? "补分配"
+                                  : "部分冲销",
+                                () =>
+                                  openForm(
+                                    action === "receipt-allocate"
+                                      ? "补分配"
+                                      : "部分冲销",
+                                    [
+                                      {
+                                        key: "order",
+                                        label: "订单",
+                                        options: rows("orders")
+                                          .filter(
+                                            (o) =>
+                                              o.customer === r.customer &&
+                                              o.currency === r.currency &&
+                                              (action === "receipt-allocate"
+                                                ? o.status === "confirmed"
+                                                : r.allocations.some(
+                                                    (a: any) =>
+                                                      a.order === o.id,
+                                                  )),
+                                          )
+                                          .map((o) => ({
+                                            value: o.id,
+                                            label: o.id,
+                                          })),
+                                      },
+                                      {
+                                        key: "amount",
+                                        label: "金额",
+                                        type: "number",
+                                      },
+                                      ...(action === "receipt-unallocate"
+                                        ? [{ key: "reason", label: "冲销原因" }]
+                                        : []),
+                                    ],
+                                    action,
+                                    { id: r.id, key: crypto.randomUUID() },
+                                  ),
+                              )}
+                            </React.Fragment>
+                          ),
+                        )}
                       {finance &&
                         r.status === "verified" &&
                         btn("冲正", () =>
@@ -2369,7 +2649,7 @@ function Session({end}: {end: () => void}) {
                             "回款冲正",
                             [{ key: "reason", label: "冲正原因" }],
                             "receipt-reverse",
-                            { id: r.id },
+                            { id: r.id, key: crypto.randomUUID() },
                           ),
                         )}
                     </div>,
@@ -2401,7 +2681,8 @@ function Session({end}: {end: () => void}) {
                         {p.stock - p.reserved < (p.safe || 0)
                           ? "低库存 · "
                           : ""}
-                        安全库存 {p.safe ?? "待补充"} · {p.warehouse || "未登记"}
+                        安全库存 {p.safe ?? "待补充"} ·{" "}
+                        {p.warehouse || "未登记"}
                       </small>
                     </>,
                     warehouse
@@ -2417,7 +2698,7 @@ function Session({end}: {end: () => void}) {
                               { key: "reason", label: "调整依据" },
                             ],
                             "adjustment-create",
-                            { product: p.id },
+                            { product: p.id, key: crypto.randomUUID() },
                           ),
                         )
                       : "—",
@@ -2723,15 +3004,25 @@ function Session({end}: {end: () => void}) {
           {page === "mails" && (
             <>
               <div className="notice-box">
-                邮件投递记录。SMTP 返回接受后标记已发送；本地捕获记录可按状态区分。
+                邮件投递记录。SMTP
+                返回接受后标记已发送；本地捕获记录可按状态区分。
               </div>
               <section className="card section-gap">
                 {table(
-                  ["收件账号", "主题", "正文","投递状态", "时间"],
+                  ["收件账号", "主题", "正文", "投递状态", "时间"],
                   filtered("mails").map((m) => [
                     m.recipient,
                     m.subject,
-                    m.body, m.status,
+                    m.body,
+                    <>
+                      {m.status}
+                      {user.role === "owner" &&
+                        !m.sensitive &&
+                        ["failed", "restore-review"].includes(m.status) &&
+                        btn("重新投递", () =>
+                          perform("mail-retry", { id: m.id }),
+                        )}
+                    </>,
                     new Date(m.at).toLocaleString(),
                   ]),
                 )}
@@ -2806,11 +3097,27 @@ function Session({end}: {end: () => void}) {
                   {["owner"].includes(user.role) && (
                     <section className="card section-gap">
                       {table(
-                        ["账号", "姓名", "角色", "状态", "操作"],
+                        ["账号", "姓名", "角色", "团队", "状态", "操作"],
                         rows("users").map((u) => [
                           u.username,
                           u.name,
                           roles[u.role],
+                          ["manager", "sales"].includes(u.role)
+                            ? btn(u.team, () =>
+                                openForm(
+                                  "调整员工团队",
+                                  [
+                                    {
+                                      key: "team",
+                                      label: "团队编号",
+                                      value: u.team,
+                                    },
+                                  ],
+                                  "staff-team",
+                                  { id: u.id },
+                                ),
+                              )
+                            : "—",
                           u.active ? "启用" : "停用",
                           user.role === "owner" && u.id !== user.id
                             ? btn(u.active ? "停用并撤销登录" : "启用", () => {
@@ -2827,11 +3134,31 @@ function Session({end}: {end: () => void}) {
                   )}
                 </>
               )}
+              {user.role === "owner" && settingsTab === "rules" && (
+                <section className="card">
+                  <h3>最近备份</h3>
+                  <p>
+                    {rows("settings").find((s) => s.id === "backup-status")
+                      ?.error ||
+                      rows("settings").find((s) => s.id === "backup-status")
+                        ?.at ||
+                      "尚无备份记录"}
+                  </p>
+                  <h3>迁移待核对</h3>
+                  {table(
+                    ["单据", "需核对内容"],
+                    (
+                      rows("settings").find((s) => s.id === "migration-review")
+                        ?.issues || []
+                    ).map((i: any) => [i.id, i.reason]),
+                  )}
+                </section>
+              )}
               {settingsTab === "rules" && (
                 <section className="card section-gap">
                   <div className="card-head">
                     <h3>业务规则（当前配置）</h3>
-                    {["owner", "manager"].includes(user.role) &&
+                    {user.role === "owner" &&
                       btn("修改规则", () =>
                         openForm(
                           "业务规则",
@@ -2909,8 +3236,8 @@ function Session({end}: {end: () => void}) {
             VESTA TRADE WORKSPACE{" "}
             <span>
               {T(
-                "本地演示 · 数据持久化于本机 · 未公开部署",
-                "Local demonstration · Data stored locally · Not publicly deployed",
+                "本机工作空间 · 数据保存在 PostgreSQL",
+                "Local workspacenstration · Data stored locally · Not publicly deployed",
               )}
             </span>
           </footer>
@@ -2998,7 +3325,10 @@ function Session({end}: {end: () => void}) {
                 disabled={busy}
                 onClick={async () => {
                   try {
-                    await run("receipt-verify", { id: aux.row.id });
+                    await run("receipt-verify", {
+                      id: aux.row.id,
+                      key: crypto.randomUUID(),
+                    });
                     setAux(null);
                   } catch {}
                 }}
@@ -3047,9 +3377,14 @@ function Session({end}: {end: () => void}) {
         >
           {aux.kind === "contracts" && (
             <>
-              <h3>合同版本</h3>
+              <h3>{T("合同版本", "Contract versions")}</h3>
               <ParityTable
-                heads={["版本", "日期", "状态", "附件"]}
+                heads={[
+                  T("版本", "Version"),
+                  T("日期", "Date"),
+                  T("状态", "Status"),
+                  T("附件", "Attachment"),
+                ]}
                 rows={rows("contracts")
                   .filter(
                     (c) => (c.group || c.id) === (aux.row.group || aux.row.id),
@@ -3171,9 +3506,7 @@ function Session({end}: {end: () => void}) {
               <PricingNote product={aux.row} en={en} />
               <img
                 className="detail-product-art"
-                src={
-                  productImage(aux.row)
-                }
+                src={productImage(aux.row)}
                 alt=""
               />
               <KV
@@ -3261,6 +3594,12 @@ function Session({end}: {end: () => void}) {
                         "amount",
                         "currency",
                         "receivedAt",
+                        "settlementRate",
+                        "signedAt",
+                        "verifiedBy",
+                        "reversedBy",
+                        "signedBy",
+                        "reason",
                         "transaction",
                         "note",
                         "terms",
@@ -3277,6 +3616,12 @@ function Session({end}: {end: () => void}) {
                         amount: T("金额", "Amount"),
                         currency: T("币种", "Currency"),
                         receivedAt: T("实际收款日期", "Received on"),
+                        settlementRate: T("实际结算汇率", "Settlement rate"),
+                        signedAt: T("签署日期", "Signed on"),
+                        verifiedBy: T("核实人", "Verified by"),
+                        reversedBy: T("冲正人", "Reversed by"),
+                        signedBy: T("签署登记人", "Recorded by"),
+                        reason: T("冲正原因", "Reversal reason"),
                         transaction: T("银行流水号", "Transaction"),
                         note: T("备注", "Note"),
                         terms: T("条款", "Terms"),
@@ -3285,7 +3630,31 @@ function Session({end}: {end: () => void}) {
                     k === "status" ? badge(String(v)) : String(v),
                   ])}
               />
-              {aux.kind==="receipts" && table(["核销日期","订单","核销/冲正","操作人"],rows("paymentEntries").filter(e=>e.receipt===aux.row.id).map(e=>[e.at,e.order,money(e.amount,e.currency),e.actor]))}
+              {aux.kind === "receipts" &&
+                table(
+                  ["资金生效日期", "资金动作", "原币金额", "操作人", "原因"],
+                  rows("cashEntries")
+                    .filter((e) => e.receipt === aux.row.id)
+                    .map((e) => [
+                      e.effectiveDate || "待核对",
+                      e.action === "receipt-verify" ? "核实到账" : "冲正",
+                      money(e.amount, e.currency),
+                      e.actor,
+                      e.reason || "—",
+                    ]),
+                )}
+              {aux.kind === "receipts" &&
+                table(
+                  ["核销日期", "订单", "核销/冲正", "操作人"],
+                  rows("paymentEntries")
+                    .filter((e) => e.receipt === aux.row.id)
+                    .map((e) => [
+                      e.at,
+                      e.order,
+                      money(e.amount, e.currency),
+                      e.actor,
+                    ]),
+                )}
               {aux.row.allocations && (
                 <ParityTable
                   heads={["订单", "分配金额"]}
@@ -3380,9 +3749,38 @@ function Session({end}: {end: () => void}) {
                     )}
                   </>
                 )}
-              {(detail.detailKind || page) === "quotes" && user.role === "owner" && detail.status === "pending" && btn("改派审批人",()=>openForm("改派审批人",[
-                {key:"approver",label:"替代审批人",options:rows("users").filter(u=>u.active && u.role===rows("users").find(a=>a.id===detail.approvers[detail.step])?.role && ![detail.createdBy,detail.submittedBy,...detail.approvers].includes(u.id)).map(u=>({value:u.id,label:u.name}))},
-                {key:"reason",label:"改派原因"}],"quote-reassign",{id:detail.id}))}
+              {(detail.detailKind || page) === "quotes" &&
+                user.role === "owner" &&
+                detail.status === "pending" &&
+                btn("改派审批人", () =>
+                  openForm(
+                    "改派审批人",
+                    [
+                      {
+                        key: "approver",
+                        label: "替代审批人",
+                        options: rows("users")
+                          .filter(
+                            (u) =>
+                              u.active &&
+                              u.role ===
+                                rows("users").find(
+                                  (a) => a.id === detail.approvers[detail.step],
+                                )?.role &&
+                              ![
+                                detail.createdBy,
+                                detail.submittedBy,
+                                ...detail.approvers,
+                              ].includes(u.id),
+                          )
+                          .map((u) => ({ value: u.id, label: u.name })),
+                      },
+                      { key: "reason", label: "改派原因" },
+                    ],
+                    "quote-reassign",
+                    { id: detail.id },
+                  ),
+                )}
               {(detail?.detailKind || page) === "quotes" &&
                 detail.status === "pending" &&
                 detail.approvers?.[detail.step] === user.id && (
@@ -3448,7 +3846,20 @@ function Session({end}: {end: () => void}) {
                     {T("商品明细 CSV", "Item details CSV")}
                   </a>
                 )}
-              {(detail.detailKind||page)==="quotes" && ["approved","accepted"].includes(detail.status) && <a className="btn" href={"/api/v1/quotes/"+detail.id+"/document.pdf?lang="+(en?"en":"zh")}>{T("下载正式 PDF","Download PDF")}</a>}
+              {(detail.detailKind || page) === "quotes" &&
+                ["approved", "accepted"].includes(detail.status) && (
+                  <a
+                    className="btn"
+                    href={
+                      "/api/v1/quotes/" +
+                      detail.id +
+                      "/document.pdf?lang=" +
+                      (en ? "en" : "zh")
+                    }
+                  >
+                    {T("下载正式 PDF", "Download PDF")}
+                  </a>
+                )}
               {(detail.detailKind || page) === "orders" &&
                 warehouse &&
                 detail.status === "confirmed" && (
@@ -3461,11 +3872,46 @@ function Session({end}: {end: () => void}) {
                       )
                     ) : (
                       <>
-                        {["stock-reserve","stock-release"].map((action)=> <React.Fragment key={action}>{btn(action==="stock-reserve"?"分配现货":"释放现货",()=>openForm(action==="stock-reserve"?"分配现货":"释放现货",[{key:"product",label:"商品",options:detail.items.map((i:any)=>({value:i.product,label:i.sku}))},{key:"qty",label:"数量",type:"number",value:1}],action,{id:detail.id,key:crypto.randomUUID()}))}</React.Fragment>)}
-                        {detail.items.some((i: any) => i.produced + (i.reservedStock||0) < i.qty) &&
-                          btn("分批生产入库", () => batch(detail, false))}
+                        {["stock-reserve", "stock-release"].map((action) => (
+                          <React.Fragment key={action}>
+                            {btn(
+                              action === "stock-reserve"
+                                ? "分配现货"
+                                : "释放现货",
+                              () =>
+                                openForm(
+                                  action === "stock-reserve"
+                                    ? "分配现货"
+                                    : "释放现货",
+                                  [
+                                    {
+                                      key: "product",
+                                      label: "商品",
+                                      options: detail.items.map((i: any) => ({
+                                        value: i.product,
+                                        label: i.sku,
+                                      })),
+                                    },
+                                    {
+                                      key: "qty",
+                                      label: "数量",
+                                      type: "number",
+                                      value: 1,
+                                    },
+                                  ],
+                                  action,
+                                  { id: detail.id, key: crypto.randomUUID() },
+                                ),
+                            )}
+                          </React.Fragment>
+                        ))}
                         {detail.items.some(
-                          (i: any) => i.shipped < i.produced + (i.reservedStock||0),
+                          (i: any) =>
+                            i.produced + (i.reservedStock || 0) < i.qty,
+                        ) && btn("分批生产入库", () => batch(detail, false))}
+                        {detail.items.some(
+                          (i: any) =>
+                            i.shipped < i.produced + (i.reservedStock || 0),
                         ) && btn("分批发运", () => batch(detail, true), true)}
                       </>
                     )}
@@ -3497,7 +3943,9 @@ function Session({end}: {end: () => void}) {
               {(detail?.detailKind || page) === "orders" &&
                 ["owner", "manager"].includes(user.role) &&
                 detail.status === "confirmed" &&
-                detail.items.some((i: any) => i.qty > i.produced) && (
+                detail.items.some(
+                  (i: any) => i.qty > i.produced + (i.reservedStock || 0),
+                ) && (
                   <details className="more-actions">
                     <summary className="btn">
                       {T("更多操作", "More actions")}
@@ -3519,7 +3967,10 @@ function Session({end}: {end: () => void}) {
                       {(detail?.detailKind || page) === "orders" &&
                         ["owner", "manager"].includes(user.role) &&
                         detail.status === "confirmed" &&
-                        detail.items.some((i: any) => i.qty > i.produced) &&
+                        detail.items.some(
+                          (i: any) =>
+                            i.qty > i.produced + (i.reservedStock || 0),
+                        ) &&
                         btn("取消部分未生产数量", () =>
                           openForm(
                             "取消剩余数量",
@@ -3528,10 +3979,14 @@ function Session({end}: {end: () => void}) {
                                 key: "product",
                                 label: "商品",
                                 options: detail.items
-                                  .filter((i: any) => i.qty > i.produced)
+                                  .filter(
+                                    (i: any) =>
+                                      i.qty >
+                                      i.produced + (i.reservedStock || 0),
+                                  )
                                   .map((i: any) => ({
                                     value: i.product,
-                                    label: `${i.sku} · 可取消 ${i.qty - i.produced}`,
+                                    label: `${i.sku} · 可取消 ${i.qty - i.produced - (i.reservedStock || 0)}`,
                                   })),
                               },
                               {
@@ -3598,7 +4053,8 @@ function ContractUpload({
             contract: v.get("contract") || undefined,
             name: file.name,
             content,
-            status: v.get("status"),signedAt:v.get("signedAt")||undefined,
+            status: v.get("status"),
+            signedAt: v.get("signedAt") || undefined,
           });
         } catch (e) {
           onError((e as Error).message);
@@ -3624,7 +4080,10 @@ function ContractUpload({
             </option>
           ))}
       </select>
-      <label>实际签署日期（已签署必填）<input name="signedAt" type="date"/></label>
+      <label>
+        实际签署日期（已签署必填）
+        <input name="signedAt" type="date" />
+      </label>
       <select name="status" aria-label="签署状态">
         <option value="draft">待签署</option>
         <option value="signed">已签署</option>
@@ -3669,7 +4128,18 @@ function ImportModal({
     <div className="modal-backdrop">
       <section className="modal wide">
         <div className="modal-head">
-          <h2>{{products:"产品",customers:"客户",orders:"历史订单",openingAR:"期初应收",openingStock:"期初库存"}[kind]} CSV 导入</h2>
+          <h2>
+            {
+              {
+                products: "产品",
+                customers: "客户",
+                orders: "历史订单",
+                openingAR: "期初应收",
+                openingStock: "期初库存",
+              }[kind]
+            }{" "}
+            CSV 导入
+          </h2>
           <button
             className="icon-btn"
             aria-label={en ? "Close" : "关闭"}
@@ -3680,7 +4150,7 @@ function ImportModal({
         </div>
         <div className="modal-body">
           <div className="notice-box">
-            先下载模板填入虚构数据，再预检。每批最多 500
+            先下载模板填写业务记录，再预检。每批最多 500
             行，仅新增；已存在的编号不会被覆盖。产品成本需管理人员在导入后单独核定。
           </div>
           <div className="upload-form">

@@ -80,4 +80,31 @@ export async function migrate() {
     ALTER TABLE users ADD COLUMN IF NOT EXISTS team text NOT NULL DEFAULT 'default';
     INSERT INTO schema_migrations(version) VALUES(2) ON CONFLICT DO NOTHING;
     INSERT INTO schema_migrations(version) VALUES(1) ON CONFLICT DO NOTHING;`);
+  await transaction(async (db) => {
+    if (
+      (await db.client.query("SELECT 1 FROM schema_migrations WHERE version=4"))
+        .rowCount
+    )
+      return;
+    await collectLegacyIssues(db);
+    await db.client.query("INSERT INTO schema_migrations(version) VALUES(4)");
+  });
+}
+
+export async function collectLegacyIssues(db: Store) {
+  const issues: { id: string; reason: string }[] = [];
+  for (const c of await db.all("contracts"))
+    if (c.status === "signed" && (!c.signedAt || !c.signedBy))
+      issues.push({ id: c.id, reason: "旧合同签署日期或登记人待核对" });
+  for (const r of await db.all("receipts"))
+    if (r.currency === "USD" && !r.settlementRate)
+      issues.push({ id: r.id, reason: "实际结算汇率待核对" });
+  for (const u of (
+    await db.client.query(
+      "SELECT id FROM users WHERE role IN ('manager','sales')",
+    )
+  ).rows)
+    issues.push({ id: u.id, reason: "原工作区团队归属待核对" });
+  if (issues.length)
+    await db.put("settings", { id: "migration-review", issues });
 }

@@ -4,6 +4,8 @@ import { hashPassword } from "./auth";
 // Explicit, additive Demo fixture. No existing customer, product or document is reset.
 export async function seedDemoScenarios() {
   return transaction(async (db) => {
+    if (await db.get("settings", "installation"))
+      throw Error("Operating database cannot import demo fixtures");
     const marker = "demo-scenarios-v1";
     // A separate fictional customer login leaves existing buyer accounts and scopes intact.
     if (

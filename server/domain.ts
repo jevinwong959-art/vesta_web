@@ -6,7 +6,7 @@ import {
 import { z } from "zod";
 import Decimal from "decimal.js";
 import { RecordData, Store, read, transaction, uid } from "./db";
-import {notifyCompany,enqueueMail} from "./mail";
+import { notifyCompany, enqueueMail } from "./mail";
 import { User, allow } from "./auth";
 import { businessDay, businessNow } from "./clock";
 import { cataloguePricing } from "./pricing";
@@ -42,7 +42,10 @@ export async function canCustomer(db: Store, u: User, id: string) {
   const c = await db.get("customers", id);
   if (!c) return false;
   if (u.role === "manager") {
-    const member = await db.client.query("SELECT 1 FROM users WHERE id=$1 AND team=$2", [c.owner, u.team]);
+    const member = await db.client.query(
+      "SELECT 1 FROM users WHERE id=$1 AND team=$2",
+      [c.owner, u.team],
+    );
     return !!member.rowCount;
   }
   return u.role === "customer"
@@ -56,29 +59,42 @@ async function scoped(db: Store, u: User, kind: string, id: string) {
   if (!(await canCustomer(db, u, r.customer))) throw new ForbiddenException();
   return r;
 }
-const publicFields: Record<string,string> = {
-  customers:"id name en country contact phone email currency address assignedContact",
-  products:"id sku kind name en category spec specEn unit safe stock reserved price usd lead moq pricingFx photo",
-  inquiries:"id customer product qty type currency address eta note status items order createdAt",
-  quotes:"id revision customer inquiry currency total depositPct valid eta balanceDue paymentTerms terms port destination taxNotes note freight fees discount status published customerSnapshot items fx",
-  orders:"id quote customer currency total paid depositPct valid eta balanceDue paymentTerms terms port destination taxNotes note freight fees discount status released confirmedAt createdAt customerSnapshot items fx",
-  contracts:"id order customer group version name fileName bytes valid terms currency amount status at signedAt",
-  shipments:"id order customer product qty mode carrier tracking container eta delivered deliveredAt deliveryNote at",
-  notifications:"id customer entity kind title due level read resolved at",
-  items:"product sku name en spec specEn unit qty price produced shipped delivered reservedStock cancelled",
-  fx:"id date rate source simulated stale fetchedAt updateFailed",
-  assignedContact:"name",
+const publicFields: Record<string, string> = {
+  customers:
+    "id name en country contact phone email currency address assignedContact",
+  products:
+    "id sku kind name en category spec specEn unit safe stock reserved price usd lead moq pricingFx photo",
+  inquiries:
+    "id customer product qty type currency address eta note status items order createdAt",
+  quotes:
+    "id revision customer inquiry currency total depositPct valid eta balanceDue paymentTerms terms port destination taxNotes note freight fees discount status published customerSnapshot items fx",
+  orders:
+    "id quote customer currency total paid depositPct valid eta balanceDue paymentTerms terms port destination taxNotes note freight fees discount status released confirmedAt createdAt customerSnapshot items fx",
+  contracts:
+    "id order customer group version name fileName bytes valid terms currency amount status at signedAt",
+  shipments:
+    "id order customer product qty mode carrier tracking container eta delivered deliveredAt deliveryNote at",
+  notifications: "id customer entity kind title due level read resolved at",
+  items:
+    "product sku name en spec specEn unit qty price produced shipped delivered reservedStock cancelled",
+  fx: "id date rate source simulated stale fetchedAt updateFailed",
+  assignedContact: "name",
 };
-function publicRecord(kind:string,row:any):any {
-  const result:any = {};
-  for(const key of (publicFields[kind] || "").split(" ")) {
-    const value=row[key];
-    if(value === undefined) continue;
-    if(value === null) { result[key]=null; continue; }
-    if(key === "customerSnapshot") result[key]=publicRecord("customers",value);
-    else if(key === "items") result[key]=value.map((i:any)=>publicRecord("items",i));
-    else if(typeof value !== "object") result[key]=value;
-    else result[key]=publicRecord(key === "pricingFx" ? "fx" : key,value);
+function publicRecord(kind: string, row: any): any {
+  const result: any = {};
+  for (const key of (publicFields[kind] || "").split(" ")) {
+    const value = row[key];
+    if (value === undefined) continue;
+    if (value === null) {
+      result[key] = null;
+      continue;
+    }
+    if (key === "customerSnapshot")
+      result[key] = publicRecord("customers", value);
+    else if (key === "items")
+      result[key] = value.map((i: any) => publicRecord("items", i));
+    else if (typeof value !== "object") result[key] = value;
+    else result[key] = publicRecord(key === "pricingFx" ? "fx" : key, value);
   }
   return result;
 }
@@ -133,6 +149,7 @@ export async function listData(u: User, kind: string) {
     "settings",
     "adjustments",
     "paymentEntries",
+    "cashEntries",
   ];
   if (!supported.includes(kind)) throw new NotFoundException();
   return read(async (db) => {
@@ -153,10 +170,27 @@ export async function listData(u: User, kind: string) {
     if (kind === "audits") allow(u, ["owner"]);
     if (kind === "mails") allow(u, ["owner", "manager"]);
     if (kind === "rates") allow(u, ["owner", "manager", "sales"]);
-    if (kind === "settings") allow(u, ["owner", "manager","sales"]);
+    if (kind === "settings") allow(u, ["owner", "manager", "sales"]);
     let rows = await db.all(kind);
-    if (kind === "products") rows = await cataloguePricing(db, u.role==="customer"?rows.filter(p=>p.listed!==false):rows);
-    if(kind==="settings" && u.role==="sales") rows=rows.filter(r=>r.id==="rules").map(r=>({id:r.id,orderDays:r.orderDays,quoteDays:r.quoteDays,customerActive:r.customerActive,customerProspect:r.customerProspect,approvalHours:r.approvalHours,escalationDays:r.escalationDays}));
+    if (kind === "settings" && u.role !== "owner")
+      rows = rows.filter((r) => ["rules", "fx-status"].includes(r.id));
+    if (kind === "products")
+      rows = await cataloguePricing(
+        db,
+        u.role === "customer" ? rows.filter((p) => p.listed !== false) : rows,
+      );
+    if (kind === "settings" && u.role === "sales")
+      rows = rows
+        .filter((r) => r.id === "rules")
+        .map((r) => ({
+          id: r.id,
+          orderDays: r.orderDays,
+          quoteDays: r.quoteDays,
+          customerActive: r.customerActive,
+          customerProspect: r.customerProspect,
+          approvalHours: r.approvalHours,
+          escalationDays: r.escalationDays,
+        }));
     if (kind === "rates")
       rows = rows.map((r) => ({
         ...r,
@@ -208,8 +242,22 @@ export async function listData(u: User, kind: string) {
     }
     const selected: RecordData[] = [];
     for (const r of rows) {
-      if (kind === "customers" && !(await canCustomer(db,u,r.id))) continue;
-      if (kind === "mails" && r.sensitive && u.role !== "owner") continue;
+      if (kind === "customers" && !(await canCustomer(db, u, r.id))) continue;
+      if (kind === "mails") {
+        if (r.sensitive && u.role !== "owner") continue;
+        if (
+          u.role === "manager" &&
+          !(
+            await db.client.query(
+              "SELECT 1 FROM users WHERE (id=$1 OR username=$1) AND role IN ('manager','sales') AND team=$2",
+              [r.recipient, u.team],
+            )
+          ).rowCount
+        )
+          continue;
+        if (r.sensitive && r.channel === "smtp")
+          r.body = "仅收件人可领取 / Delivered privately";
+      }
       if (r.customer && !(await canCustomer(db, u, r.customer))) continue;
       if (
         kind === "quotes" &&
@@ -218,14 +266,16 @@ export async function listData(u: User, kind: string) {
       )
         continue;
       if (kind === "notifications" && r.recipient !== u.id) continue;
-      selected.push(u.role === "customer" ? publicRecord(kind,r) : sanitize(r, u));
+      selected.push(
+        u.role === "customer" ? publicRecord(kind, r) : sanitize(r, u),
+      );
     }
     return selected;
   });
 }
 
-export function signatureFields(signedAt:unknown,user:User) {
-  return {status:"signed",signedAt:day.parse(signedAt),signedBy:user.id};
+export function signatureFields(signedAt: unknown, user: User) {
+  return { status: "signed", signedAt: day.parse(signedAt), signedBy: user.id };
 }
 export async function action(
   u: User,
@@ -240,6 +290,18 @@ export async function action(
   const result = await transaction(async (db) => {
     let out: RecordData;
     switch (actionName) {
+      case "staff-team": {
+        allow(u, ["owner"]);
+        const v = z.object({ id: text, team: text }).parse(b);
+        const result = await db.client.query(
+          "UPDATE users SET team=$2 WHERE id=$1 AND role IN ('manager','sales') RETURNING id,team",
+          [v.id, v.team],
+        );
+        if (!result.rowCount) fail("请选择经理或销售");
+        await db.client.query("DELETE FROM sessions WHERE user_id=$1", [v.id]);
+        out = result.rows[0];
+        break;
+      }
       case "customer-profile": {
         allow(u, ["customer"]);
         const v = z
@@ -280,12 +342,12 @@ export async function action(
           ? await required(db, "customers", v.id)
           : undefined;
         const owner =
-          u.role === "sales" ? u.id : v.owner || previous?.owner || "sales";
+          u.role === "sales" ? u.id : v.owner || previous?.owner || u.id;
         if (
           !(
             await db.client.query(
               "SELECT id FROM users WHERE id=$1 AND role IN ('sales','manager','owner') AND active=true AND ($2 <> 'manager' OR team=$3)",
-              [owner,u.role,u.team],
+              [owner, u.role, u.team],
             )
           ).rowCount
         )
@@ -302,9 +364,12 @@ export async function action(
         break;
       }
       case "product-listing": {
-        allow(u,["owner","manager"]);
-        const p=await required(db,"products",text.parse(b.id));
-        out=await db.put("products",{...p,listed:z.boolean().parse(b.listed)});
+        allow(u, ["owner", "manager"]);
+        const p = await required(db, "products", text.parse(b.id));
+        out = await db.put("products", {
+          ...p,
+          listed: z.boolean().parse(b.listed),
+        });
         break;
       }
       case "product-save": {
@@ -400,12 +465,14 @@ export async function action(
           !input.length ||
           new Set(input.map((i) => i.product)).size !== input.length
         )
-          fail("请选择商品并合并重复商品");
+          fail(
+            "请选择商品并合并重复商品 / Select products and combine duplicate lines",
+          );
         const items = [];
         for (const i of input) {
           const p = await required(db, "products", i.product);
-          if(p.listed===false) fail("商品已下架 / Product withdrawn");
-          if (i.qty < p.moq) fail("数量低于 MOQ");
+          if (p.listed === false) fail("商品已下架 / Product withdrawn");
+          if (i.qty < p.moq) fail("数量低于 MOQ / Quantity below the minimum");
           items.push({
             ...i,
             name: p.name,
@@ -483,7 +550,7 @@ export async function action(
         if (c.status === "signed") return c;
         out = await db.put("contracts", {
           ...c,
-          ...signatureFields(b.signedAt,u),
+          ...signatureFields(b.signedAt, u),
         });
         break;
       }
@@ -502,7 +569,7 @@ export async function action(
               .max(100),
             depositPct: z.coerce.number().min(0).max(100),
             balanceDue: day.optional(),
-            taxNotes:z.string().max(1000).default(""),
+            taxNotes: z.string().max(1000).default(""),
             paymentTerms: z.string().max(1000).optional(),
             valid: day,
             eta: day,
@@ -559,7 +626,7 @@ export async function action(
         let total = new Decimal(0);
         for (const item of v.items) {
           const p = await required(db, "products", item.product);
-          if(p.listed===false) fail("商品已下架 / Product withdrawn");
+          if (p.listed === false) fail("商品已下架 / Product withdrawn");
           if (item.qty < p.moq) fail("商品数量低于 MOQ");
           const line = {
             ...item,
@@ -640,8 +707,13 @@ export async function action(
           q.items.some((i: any) => i.price < i.listPrice * rule.discount) ||
           converted.minus(cost).div(converted).lt(rule.margin) ||
           q.depositPct < rule.depositPct;
-        const creator = (await db.client.query("SELECT role,team FROM users WHERE id=$1", [q.createdBy])).rows[0];
+        const creator = (
+          await db.client.query("SELECT role,team FROM users WHERE id=$1", [
+            q.createdBy,
+          ])
+        ).rows[0];
         if (!creator) fail("报价创建人待核对");
+        const account = await required(db, "customers", q.customer);
         const requiredRoles =
           creator.role === "owner"
             ? risk
@@ -656,8 +728,8 @@ export async function action(
         for (const role of requiredRoles) {
           const candidate = (
             await db.client.query(
-              "SELECT id FROM users WHERE role=$1 AND active=true AND id<>$2 AND id<>$3 AND (role<>'manager' OR team=$4) ORDER BY (id=$1) DESC,id LIMIT 1",
-              [role, u.id, q.createdBy, creator.team],
+              "SELECT id FROM users WHERE role=$1 AND active=true AND id<>$2 AND id<>$3 AND (role<>'manager' OR team=(SELECT team FROM users WHERE id=$4)) ORDER BY (id=$1) DESC,id LIMIT 1",
+              [role, u.id, q.createdBy, account.owner],
             )
           ).rows[0];
           if (!candidate) fail("缺少独立审批人，请管理配置其他有效账号");
@@ -694,7 +766,8 @@ export async function action(
         if (
           q.status !== "pending" ||
           q.approvers[q.step] !== u.id ||
-          (q.submittedBy === u.id || q.createdBy === u.id)
+          q.submittedBy === u.id ||
+          q.createdBy === u.id
         )
           throw new ForbiddenException("不允许审批自己的版本或非当前节点");
         const step = q.step + 1;
@@ -721,22 +794,51 @@ export async function action(
       }
       case "quote-reassign": {
         allow(u, ["owner"]);
-        const q = await required(db,"quotes",text.parse(b.id));
+        const q = await required(db, "quotes", text.parse(b.id));
         if (q.status !== "pending") fail("仅待审批报价可改派");
         const old = q.approvers[q.step];
         const candidate = text.parse(b.approver);
+        const account = await required(db, "customers", q.customer);
         const eligible = await db.client.query(
-          "SELECT 1 FROM users n JOIN users o ON o.id=$2 WHERE n.id=$1 AND n.active AND n.role=o.role AND (n.role<>'manager' OR n.team=o.team)",
-          [candidate,old]);
-        if (!eligible.rowCount || [q.createdBy,q.submittedBy,...q.approvers].includes(candidate)) fail("请选择独立且有权限的审批人");
+          "SELECT 1 FROM users n JOIN users o ON o.id=$2 WHERE n.id=$1 AND n.active AND n.role=o.role AND (n.role<>'manager' OR n.team=(SELECT team FROM users WHERE id=$3))",
+          [candidate, old, account.owner],
+        );
+        if (
+          !eligible.rowCount ||
+          [q.createdBy, q.submittedBy, ...q.approvers].includes(candidate)
+        )
+          fail("请选择独立且有权限的审批人");
         const approvers = [...q.approvers];
         approvers[q.step] = candidate;
-        out = await db.put("quotes", {...q,approvers,stepStartedAt:businessNow().toISOString(),reassignments:[...(q.reassignments || []),{from:old,to:candidate,actor:u.id,reason:text.parse(b.reason),at:businessNow().toISOString()}]});
+        out = await db.put("quotes", {
+          ...q,
+          approvers,
+          stepStartedAt: businessNow().toISOString(),
+          reassignments: [
+            ...(q.reassignments || []),
+            {
+              from: old,
+              to: candidate,
+              actor: u.id,
+              reason: text.parse(b.reason),
+              at: businessNow().toISOString(),
+            },
+          ],
+        });
         break;
       }
       case "quote-publish": {
         allow(u, salesRoles);
         const q = await scoped(db, u, "quotes", text.parse(b.id));
+        if (
+          (await db.all("quotes")).some(
+            (v) =>
+              v.group === q.group &&
+              (v.status === "accepted" ||
+                (v.published && v.revision > q.revision)),
+          )
+        )
+          fail("已有更高版本发布或已成交");
         if (q.status !== "approved") fail("仅审批通过的报价可发布");
         // A later approved revision supersedes other unaccepted versions in this group.
         for (const old of (await db.all("quotes")).filter(
@@ -745,7 +847,14 @@ export async function action(
         ))
           await db.put("quotes", { ...old, published: false });
         out = await db.put("quotes", { ...q, published: true });
-        await notifyCompany(db,q.customer,"quotes",q.id,"quote-publish","新报价 / Quotation published");
+        await notifyCompany(
+          db,
+          q.customer,
+          "quotes",
+          q.id,
+          "quote-publish",
+          "新报价 / Quotation published",
+        );
         break;
       }
       case "quote-accept": {
@@ -754,9 +863,13 @@ export async function action(
         const existing = (await db.all("orders")).find((o) => o.quote === q.id);
         if (existing) return existing;
         if (q.status !== "approved" || !q.published || q.valid < businessDay())
-          fail("报价未发布、已过期或已作废");
+          fail(
+            "报价未发布、已过期或已作废 / Quotation is unavailable or expired",
+          );
         if ((await db.all("orders")).some((o) => o.quoteGroup === q.group))
-          fail("同一报价系列已成交");
+          fail(
+            "同一报价系列已成交 / Another revision has already been accepted",
+          );
         out = await db.put("orders", {
           ...q,
           id: uid("SO"),
@@ -785,6 +898,8 @@ export async function action(
         const v = z
           .object({
             transaction: text,
+            key: text.optional(),
+            customer: text.optional(),
             receivedAt: day.optional(),
             settlementRate: z.coerce.number().positive().finite().optional(),
             currency: z.enum(["CNY", "USD"]),
@@ -793,11 +908,19 @@ export async function action(
               .array(
                 z.object({ order: text, amount: amount.refine((x) => x > 0) }),
               )
-              .min(1)
               .max(100),
             note: text,
           })
           .parse(b);
+        const signature = JSON.stringify([u.id, actionName, v]);
+        if (v.key) {
+          const prior = await db.get("operations", v.key);
+          if (prior) {
+            if (prior.signature !== signature) fail("幂等键冲突");
+            await scoped(db, u, "receipts", prior.result.id);
+            return prior.result;
+          }
+        }
         if (
           (await db.all("receipts")).some(
             (r) => r.transaction === v.transaction,
@@ -825,11 +948,17 @@ export async function action(
           if (a.amount > money(new Decimal(o.total).minus(o.paid)))
             fail("超过订单未结余额");
         }
-        const first = await required(db, "orders", v.allocations[0].order);
+        const customer = v.allocations.length
+          ? (await required(db, "orders", v.allocations[0].order)).customer
+          : v.customer;
+        if (
+          !customer ||
+          (v.customer && v.customer !== customer) ||
+          !(await canCustomer(db, u, customer))
+        )
+          fail("请选择正确的付款客户");
         for (const a of v.allocations)
-          if (
-            (await required(db, "orders", a.order)).customer !== first.customer
-          )
+          if ((await required(db, "orders", a.order)).customer !== customer)
             fail("一笔收款仅支持同一客户");
         out = await db.put("receipts", {
           ...v,
@@ -838,12 +967,14 @@ export async function action(
             ...a,
             amount: money(a.amount),
           })),
-          customer: first.customer,
+          customer: customer,
           id: uid("RC"),
           status: "pending",
           createdBy: u.id,
           createdAt: businessNow().toISOString(),
         });
+        if (v.key)
+          await db.put("operations", { id: v.key, signature, result: out });
         break;
       }
       case "receipt-allocate":
@@ -857,44 +988,127 @@ export async function action(
         const edit = !reversing && !verifying;
         const negative = reversing || actionName === "receipt-unallocate";
         const at = businessNow().toISOString();
-        const allocations: {order:string;amount:number}[] = structuredClone(r.allocations);
-        const change = edit ? z.object({order:text,amount:amount.refine(x=>x>0),key:text}).parse(b) : undefined;
+        const allocations: { order: string; amount: number }[] =
+          structuredClone(r.allocations);
+        const change = edit
+          ? z
+              .object({
+                order: text,
+                amount: amount.refine((x) => x > 0),
+                key: text,
+              })
+              .parse(b)
+          : undefined;
         const reason = negative ? text.parse(b.reason) : undefined;
-        const signature = JSON.stringify([u.id,r.id,actionName,change?.order,change?.amount,reason]);
-        if(change) {
-          const previous = await db.get("operations",change.key);
-          if(previous) {
-            if(previous.signature !== signature) fail("幂等键冲突");
+        const signature = JSON.stringify([
+          u.id,
+          r.id,
+          actionName,
+          change?.order,
+          change?.amount,
+          reason,
+        ]);
+        const key =
+          change?.key || (b.key === undefined ? undefined : text.parse(b.key));
+        if (key) {
+          const previous = await db.get("operations", key);
+          if (previous) {
+            if (previous.signature !== signature) fail("幂等键冲突");
             return previous.result;
           }
         }
-        if ((verifying && r.status==="verified") || (reversing && r.status==="reversed")) return r;
-        if(r.status !== (verifying ? "pending" : "verified")) fail("收款状态不允许此操作");
+        if (
+          (verifying && r.status === "verified") ||
+          (reversing && r.status === "reversed")
+        )
+          return r;
+        if (r.status !== (verifying ? "pending" : "verified"))
+          fail("收款状态不允许此操作");
         const changes = change ? [change] : allocations;
-        if(change) {
-          const current = allocations.find(x=>x.order===change.order);
-          const value = money(new Decimal(current?.amount || 0).plus(negative ? -change.amount : change.amount));
-          if(value<0) fail("超过本单已核销金额");
-          if(current) current.amount=value;
-          else allocations.push({order:change.order,amount:value});
-          if(allocations.reduce((sum,x)=>sum.plus(x.amount),new Decimal(0)).gt(r.amount)) fail("超过收款可分配余额");
+        if (change) {
+          const current = allocations.find((x) => x.order === change.order);
+          const value = money(
+            new Decimal(current?.amount || 0).plus(
+              negative ? -change.amount : change.amount,
+            ),
+          );
+          if (value < 0) fail("超过本单已核销金额");
+          if (current) current.amount = value;
+          else allocations.push({ order: change.order, amount: value });
+          if (
+            allocations
+              .reduce((sum, x) => sum.plus(x.amount), new Decimal(0))
+              .gt(r.amount)
+          )
+            fail("超过收款可分配余额");
         }
         for (const a of changes) {
           if (!a.amount) continue;
-          const o = await scoped(db,u,"orders",a.order);
-          if(o.customer!==r.customer || o.currency!==r.currency || o.status==="cancelled" || (!negative && o.status!=="confirmed")) fail("订单状态、客户或币种不允许核销");
+          const o = await scoped(db, u, "orders", a.order);
+          if (
+            o.customer !== r.customer ||
+            o.currency !== r.currency ||
+            o.status === "cancelled" ||
+            (!negative && o.status !== "confirmed")
+          )
+            fail("订单状态、客户或币种不允许核销");
           const delta = negative ? -a.amount : a.amount;
           const paid = money(new Decimal(o.paid).plus(delta));
           if (paid < 0 || paid > o.total) fail("核销金额超出余额");
-          await db.put("orders", {...o,paid,
-            released: o.released && paid >= money(new Decimal(o.total).times(o.depositPct).div(100)),
-            status:paid===o.total && o.items.every((i:any)=>i.delivered===i.qty) ? "completed":"confirmed"});
-          await db.put("paymentEntries",{id:uid("PE"),receipt:r.id,customer:r.customer,order:o.id,currency:r.currency,amount:delta,actor:u.id,at,reason,action:actionName});
+          await db.put("orders", {
+            ...o,
+            paid,
+            released:
+              o.released &&
+              paid >= money(new Decimal(o.total).times(o.depositPct).div(100)),
+            status:
+              paid === o.total &&
+              o.items.every((i: any) => i.delivered === i.qty)
+                ? "completed"
+                : "confirmed",
+          });
+          await db.put("paymentEntries", {
+            id: uid("PE"),
+            receipt: r.id,
+            customer: r.customer,
+            order: o.id,
+            currency: r.currency,
+            amount: delta,
+            actor: u.id,
+            at,
+            reason,
+            action: actionName,
+          });
         }
-        out = await db.put("receipts", {...r, originalAllocations:r.originalAllocations || r.allocations,allocations:allocations.filter(a=>a.amount>0),
-          status:reversing?"reversed":"verified",verifiedBy:verifying?u.id:r.verifiedBy,
-          ...(reversing?{reversedBy:u.id,reversedAt:at,reason}:{}),...(verifying?{verifiedAt:at}:{})});
-        if(change) await db.put("operations",{id:change.key,signature,result:out});
+        if (verifying || reversing) {
+          await db.put("cashEntries", {
+            id: uid("CASH"),
+            receipt: r.id,
+            customer: r.customer,
+            currency: r.currency,
+            amount: reversing ? -r.amount : r.amount,
+            effectiveDate: reversing ? businessDay() : r.receivedAt || null,
+            action: actionName,
+            actor: u.id,
+            at,
+            reason,
+          });
+        }
+        out = await db.put("receipts", {
+          ...r,
+          originalAllocations: r.originalAllocations || r.allocations,
+          allocations: allocations.filter((a) => a.amount > 0),
+          status: reversing ? "reversed" : "verified",
+          verifiedBy: verifying ? u.id : r.verifiedBy,
+          ...(reversing ? { reversedBy: u.id, reversedAt: at, reason } : {}),
+          ...(verifying ? { verifiedAt: at } : {}),
+        });
+        if (key)
+          await db.put("operations", {
+            id: key,
+            signature,
+            result: out,
+          });
         break;
       }
       case "order-release": {
@@ -927,12 +1141,21 @@ export async function action(
         const o = await scoped(db, u, "orders", v.id);
         const old = await db.get("operations", v.key);
         if (old) {
-          if (old.action !== actionName || old.entity !== v.id || (old.signature && old.signature !== JSON.stringify(v)))
+          if (
+            old.action !== actionName ||
+            old.entity !== v.id ||
+            (old.signature && old.signature !== JSON.stringify(v))
+          )
             fail("幂等键已用于其他操作");
           return old.result || o;
         }
         if (o.status !== "confirmed") fail("订单不在履约状态");
-        if (actionName !== "stock-release" && (!o.released || o.paid < money(new Decimal(o.total).times(o.depositPct).div(100)))) fail("请先核实预付款并释放履约");
+        if (
+          actionName !== "stock-release" &&
+          (!o.released ||
+            o.paid < money(new Decimal(o.total).times(o.depositPct).div(100)))
+        )
+          fail("请先核实预付款并释放履约");
         const index = o.items.findIndex((i: any) => i.product === v.product);
         if (index < 0) fail("订单无此商品");
         const i = { ...o.items[index] },
@@ -942,12 +1165,13 @@ export async function action(
           text.parse(v.carrier);
           text.parse(v.tracking);
           if (v.mode === "sea" && !v.container?.trim()) fail("海运请填写柜号");
-          if (i.shipped + v.qty > i.produced + (i.reservedStock || 0)) fail("发货超过已生产数量");
+          if (i.shipped + v.qty > i.produced + (i.reservedStock || 0))
+            fail("发货超过已生产数量");
           if (p.stock < v.qty || p.reserved < v.qty) fail("预留库存不足");
           i.shipped += v.qty;
           p.stock -= v.qty;
           p.reserved -= v.qty;
-          const shipment=await db.put("shipments", {
+          const shipment = await db.put("shipments", {
             id: uid("SH"),
             order: o.id,
             customer: o.customer,
@@ -961,17 +1185,36 @@ export async function action(
             delivered: false,
             at: businessNow().toISOString(),
           });
-          await notifyCompany(db,o.customer,"orders",o.id,"shipped-"+shipment.id,"订单已发运 / Shipment dispatched");
-        } else if(actionName === "stock-reserve") {
-          if(p.stock-p.reserved < v.qty || i.produced+(i.reservedStock||0)+v.qty>i.qty) fail("现货不足或超过本单需求");
-          i.reservedStock=(i.reservedStock||0)+v.qty;
-          p.reserved+=v.qty;
-        } else if(actionName === "stock-release") {
-          if(v.qty>Math.min(i.reservedStock||0,i.produced+(i.reservedStock||0)-i.shipped)) fail("超过可释放的现货");
-          i.reservedStock-=v.qty;
-          p.reserved-=v.qty;
+          await notifyCompany(
+            db,
+            o.customer,
+            "orders",
+            o.id,
+            "shipped-" + shipment.id,
+            "订单已发运 / Shipment dispatched",
+          );
+        } else if (actionName === "stock-reserve") {
+          if (
+            p.stock - p.reserved < v.qty ||
+            i.produced + (i.reservedStock || 0) + v.qty > i.qty
+          )
+            fail("现货不足或超过本单需求");
+          i.reservedStock = (i.reservedStock || 0) + v.qty;
+          p.reserved += v.qty;
+        } else if (actionName === "stock-release") {
+          if (
+            v.qty >
+            Math.min(
+              i.reservedStock || 0,
+              i.produced + (i.reservedStock || 0) - i.shipped,
+            )
+          )
+            fail("超过可释放的现货");
+          i.reservedStock -= v.qty;
+          p.reserved -= v.qty;
         } else {
-          if (i.produced + (i.reservedStock||0) + v.qty > i.qty) fail("生产超过订单数量");
+          if (i.produced + (i.reservedStock || 0) + v.qty > i.qty)
+            fail("生产超过订单数量");
           i.produced += v.qty;
           p.stock += v.qty;
           p.reserved += v.qty;
@@ -983,16 +1226,23 @@ export async function action(
           product: p.id,
           order: o.id,
           customer: o.customer,
-          qty: ship ? -v.qty : actionName==="order-produce" ? v.qty : 0,
-          reservedDelta: ship || actionName==="stock-release" ? -v.qty : v.qty,
-          type: ship ? "shipment" : actionName==="order-produce" ? "production" : actionName,
+          qty: ship ? -v.qty : actionName === "order-produce" ? v.qty : 0,
+          reservedDelta:
+            ship || actionName === "stock-release" ? -v.qty : v.qty,
+          type: ship
+            ? "shipment"
+            : actionName === "order-produce"
+              ? "production"
+              : actionName,
           actor: u.id,
           at: businessNow().toISOString(),
         });
         await db.put("operations", {
           id: v.key,
           action: actionName,
-          entity: v.id, signature:JSON.stringify(v),result:o,
+          entity: v.id,
+          signature: JSON.stringify(v),
+          result: o,
         });
         out = await db.put("orders", o);
         break;
@@ -1001,7 +1251,14 @@ export async function action(
         allow(u, ["manager"]);
         const s = await scoped(db, u, "shipments", text.parse(b.id));
         if (s.delivered) return s;
-        await notifyCompany(db,s.customer,"orders",s.order,"delivered-"+s.id,"货物已签收 / Delivery recorded");
+        await notifyCompany(
+          db,
+          s.customer,
+          "orders",
+          s.order,
+          "delivered-" + s.id,
+          "货物已签收 / Delivery recorded",
+        );
         const o = await required(db, "orders", s.order);
         const i = o.items.find((i: any) => i.product === s.product);
         i.delivered += s.qty;
@@ -1133,7 +1390,7 @@ export async function action(
         break;
       }
       case "rules-save": {
-        allow(u, ["owner", "manager"]);
+        allow(u, ["owner"]);
         const days = z.coerce.number().int().min(1).max(365);
         const v = z
           .object({
@@ -1167,7 +1424,10 @@ export async function action(
       case "order-cancel": {
         allow(u, ["owner", "manager"]);
         const o = await scoped(db, u, "orders", text.parse(b.id));
-        if (o.items.some((i: any) => i.produced > 0 || i.reservedStock > 0) || o.paid > 0)
+        if (
+          o.items.some((i: any) => i.produced > 0 || i.reservedStock > 0) ||
+          o.paid > 0
+        )
           fail(
             "已有生产或回款，需先走人工业务核对；当前只允许取消未履约、未收款订单",
           );
@@ -1186,13 +1446,18 @@ export async function action(
         const o = await scoped(db, u, "orders", v.id);
         const op = await db.get("operations", v.key);
         if (op) {
-          if (op.entity !== o.id || op.action !== actionName || (op.signature && op.signature !== JSON.stringify(v)))
+          if (
+            op.entity !== o.id ||
+            op.action !== actionName ||
+            (op.signature && op.signature !== JSON.stringify(v))
+          )
             fail("幂等键冲突");
           return op.result || o;
         }
         if (o.status !== "confirmed") fail("订单不在履约状态");
         const i = o.items.find((i: any) => i.product === v.product);
-        if (!i || v.qty > i.qty - i.produced - (i.reservedStock || 0)) fail("只能取消尚未生产的数量");
+        if (!i || v.qty > i.qty - i.produced - (i.reservedStock || 0))
+          fail("只能取消尚未生产的数量");
         const originalItems = o.originalItems || structuredClone(o.items);
         const originalTotal = o.originalTotal ?? o.total;
         i.qty -= v.qty;
@@ -1238,7 +1503,26 @@ export async function action(
         await db.put("operations", {
           id: v.key,
           action: actionName,
-          entity: o.id,signature:JSON.stringify(v),result:out,
+          entity: o.id,
+          signature: JSON.stringify(v),
+          result: out,
+        });
+        break;
+      }
+      case "mail-retry": {
+        allow(u, ["owner"]);
+        const job = await required(db, "mails", text.parse(b.id));
+        if (
+          job.sensitive ||
+          job.channel !== "smtp" ||
+          !["failed", "restore-review"].includes(job.status)
+        )
+          fail("请为身份验证邮件重新申请有效链接，或检查邮件状态");
+        out = await db.put("mails", {
+          ...job,
+          status: "queued",
+          nextAttempt: 0,
+          attempts: 0,
         });
         break;
       }
@@ -1247,6 +1531,7 @@ export async function action(
         const v = z
           .object({
             product: text,
+            key: text.optional(),
             qty: z.coerce
               .number()
               .int()
@@ -1256,6 +1541,14 @@ export async function action(
             reason: text,
           })
           .parse(b);
+        const signature = JSON.stringify([actionName, u.id, v]);
+        if (v.key) {
+          const previous = await db.get("operations", v.key);
+          if (previous) {
+            if (previous.signature !== signature) fail("幂等键冲突");
+            return previous.result;
+          }
+        }
         await required(db, "products", v.product);
         out = await db.put("adjustments", {
           ...v,
@@ -1263,6 +1556,8 @@ export async function action(
           createdBy: u.id,
           status: "pending",
         });
+        if (v.key)
+          await db.put("operations", { id: v.key, signature, result: out });
         break;
       }
       case "adjustment-approve": {
@@ -1294,8 +1589,13 @@ export async function action(
     return out;
   });
   if (u.role === "customer") {
-    const kind:Record<string,string>={"quote-accept":"orders","customer-profile":"customers","inquiry-create":"inquiries","notification-read":"notifications"};
-    return publicRecord(kind[actionName],result);
+    const kind: Record<string, string> = {
+      "quote-accept": "orders",
+      "customer-profile": "customers",
+      "inquiry-create": "inquiries",
+      "notification-read": "notifications",
+    };
+    return publicRecord(kind[actionName], result);
   }
   return sanitize(result, u);
 }
@@ -1305,9 +1605,18 @@ export async function scanReminders() {
     const rule = await required(db, "settings", "rules");
     const now = businessNow().getTime();
     let added = 0;
-    const manager=(await db.client.query("SELECT id FROM users WHERE active AND role='owner' ORDER BY (id='owner') DESC,id LIMIT 1")).rows[0]?.id;
+    const employees = (
+      await db.client.query(
+        "SELECT id,team,role,email,active FROM users WHERE role IN ('owner','manager','sales') ORDER BY (id='owner') DESC,id",
+      )
+    ).rows;
+    const finance = employees.find((e) => e.role === "owner" && e.active);
     const candidates: any[] = [];
-    for (const c of await db.all("customers")) {
+    const customers = await db.all("customers");
+    const owners = new Map(
+      customers.map((c) => [c.id, employees.find((e) => e.id === c.owner)]),
+    );
+    for (const c of customers) {
       const active = (await db.all("orders")).some(
         (o) => o.customer === c.id && o.status !== "cancelled",
       );
@@ -1362,7 +1671,7 @@ export async function scanReminders() {
           candidates.push({
             customer: o.customer,
             entity: o.id,
-            recipient: manager,
+            recipient: finance?.id,
             title: "尾款到期，核对回款 / Payment due",
             due: Date.parse(o.balanceDue + "T09:00:00+08:00"),
           });
@@ -1372,8 +1681,25 @@ export async function scanReminders() {
       for (const level of now - t.due >= rule.escalationDays * 86400000
         ? ["normal", "escalation"]
         : ["normal"]) {
-        const recipient = level === "escalation" ? manager : t.recipient;
-        if(!recipient)continue;
+        const accountOwner = owners.get(t.customer);
+        const supervisor = employees.find(
+          (e) =>
+            e.active && e.role === "manager" && e.team === accountOwner?.team,
+        );
+        const assigned = employees.find(
+          (e) =>
+            e.active &&
+            e.id === t.recipient &&
+            (e.role === "owner" ||
+              (e.team === accountOwner?.team &&
+                (e.role === "manager" || e.id === accountOwner?.id))),
+        );
+        const recipient = (
+          level === "escalation"
+            ? supervisor || finance
+            : assigned || supervisor || finance
+        )?.id;
+        if (!recipient) continue;
         const key = `${t.entity}:${t.title}:${t.due}:${recipient}:${level}`;
         activeKeys.add(key);
         if (await db.get("notifications", key)) continue;
@@ -1385,8 +1711,19 @@ export async function scanReminders() {
           read: false,
           at: businessNow().toISOString(),
         });
-        const email=(await db.client.query("SELECT email FROM users WHERE id=$1 AND active",[recipient])).rows[0]?.email;
-        await enqueueMail(db,recipient,email,t.title,t.entity+" 请登录处理 / Please sign in to review.");
+        const email = (
+          await db.client.query(
+            "SELECT email FROM users WHERE id=$1 AND active",
+            [recipient],
+          )
+        ).rows[0]?.email;
+        await enqueueMail(
+          db,
+          recipient,
+          email,
+          t.title,
+          t.entity + " 请登录处理 / Please sign in to review.",
+        );
         added++;
       }
     }

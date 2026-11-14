@@ -1,14 +1,15 @@
 # Vesta Trade Workspace
 
-本地外贸 CRM＋客户门户 Demo，React / TypeScript / NestJS / PostgreSQL。虚构数据；仅监听本机，尚未批准公开上线。
+Vesta 外贸 CRM 与中英文客户门户，采用 React、NestJS 和 PostgreSQL。本机运营配置与虚构参考库独立。正式初始化、邮件、备份和恢复见 [运营手册](docs/运营手册.md)。
 
-## 开始使用
+## 本机参考库
 
 需要 Node.js 24 LTS、pnpm。已安装项目依赖后，在项目目录运行：
 
 ```powershell
 pnpm install --frozen-lockfile
 pnpm build
+pnpm ops demo
 pnpm local
 ```
 
@@ -18,7 +19,7 @@ pnpm local
 
 开发模式 `pnpm dev`：前端 http://127.0.0.1:5173，API http://127.0.0.1:3100。前端热更新；修改后端后停止并重启开发命令。停止后数据库数据保留。已有数据库运行时不会重复启动或擅自停止该数据库。
 
-可选 Docker：`docker compose up -d postgres`，复制 `.env.example` 为 `.env`，将 `EXTERNAL_DATABASE=true` 后运行应用。Compose 同时提供可选 Mailpit / MinIO，但当前应用默认使用数据库邮件捕获、私有本地文件适配器；它们不是已接入的真实 SMTP/OSS 服务。
+可选 Docker：`docker compose up -d postgres`，复制 `.env.example` 为 `.env`，将 `EXTERNAL_DATABASE=true` 后运行应用。Compose 提供可选 Mailpit 供本机收件测试。设置 SMTP_URL、MAIL_FROM 后应用会实际投递邮件。合同与产品照片保存在 UPLOAD_DIR 指定的私有目录。
 
 ## 演示账号
 
@@ -32,11 +33,11 @@ pnpm local
 | buyer / buyer2 | 两家不同公司的客户门户                           |
 | buyer_demo     | 执行模拟场景导入后可用，查看海岚模拟客户的订单   |
 
-登录页账号按钮只填写账号，实际必须通过后端密码认证，不是演示身份切换器。
+登录页使用账号和密码认证。
 
-新增账号在管理员“权限与设置”页面完成。客户账号关联已有公司。忘记密码时登录页可生成本地恢复邮件，管理员在邮件捕获箱查看 15 分钟有效的一次性链接；恢复后撤销旧会话。首期不向真实邮箱发送邮件。
+新增账号在管理员“权限与设置”页面完成。客户账号关联已有公司。恢复链接 15 分钟内有效，使用后撤销旧会话。运营配置通过 SMTP 投递；本机参考库可使用捕获箱。
 
-旧 finance / admin 账号保留，角色已合并为管理；warehouse 合并为经理。历史操作人 ID 不变。新建账号只提供四类角色，登录页只显示四种常用入口。
+旧 finance / admin 账号保留，角色已合并为管理；warehouse 合并为经理。历史操作人 ID 不变。新建账号只提供四类角色。
 
 ## 模拟场景与客户跟进
 

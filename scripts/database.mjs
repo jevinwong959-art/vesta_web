@@ -3,6 +3,17 @@ import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+async function ensureDatabase(client, parsed) {
+  const dbname = parsed.pathname.slice(1);
+  if (!/^[a-z][a-z0-9_]*$/.test(dbname))
+    throw new Error("Invalid database name");
+  if (
+    !(
+      await client.query("SELECT 1 FROM pg_database WHERE datname=$1", [dbname])
+    ).rowCount
+  )
+    await client.query(`CREATE DATABASE "${dbname}"`);
+}
 export async function startDatabase() {
   const url =
     process.env.DATABASE_URL ||
@@ -25,6 +36,24 @@ export async function startDatabase() {
   const parsed = new URL(url);
   if (!["127.0.0.1", "localhost"].includes(parsed.hostname))
     throw new Error("Portable database must be loopback only");
+  const maintenanceUrl = new URL(url);
+  maintenanceUrl.pathname = "/postgres";
+  const running = new pg.Client({
+    connectionString: maintenanceUrl.href,
+    connectionTimeoutMillis: 1500,
+  });
+  const connected = await running.connect().then(
+    () => true,
+    () => false,
+  );
+  try {
+    if (connected) {
+      await ensureDatabase(running, parsed);
+      return { stop: async () => {} };
+    }
+  } finally {
+    await running.end().catch(() => {});
+  }
   const databaseDir = resolve(
     process.env.LOCAL_DATABASE_DIR || ".local/postgres",
   );
@@ -46,20 +75,13 @@ export async function startDatabase() {
   if (!existsSync(resolve(databaseDir, "PG_VERSION")))
     await cluster.initialise();
   await cluster.start();
-  const maintenanceUrl = new URL(url);
-  maintenanceUrl.pathname = "/postgres";
-  const client = new pg.Client({ connectionString: maintenanceUrl.toString() });
+  const client = new pg.Client({ connectionString: maintenanceUrl.href });
   await client.connect();
-  const dbname = parsed.pathname.slice(1);
-  if (!/^[a-z][a-z0-9_]*$/.test(dbname))
-    throw new Error("Invalid database name");
-  if (
-    !(
-      await client.query("SELECT 1 FROM pg_database WHERE datname=$1", [dbname])
-    ).rowCount
-  )
-    await client.query(`CREATE DATABASE "${dbname}"`);
-  await client.end();
+  try {
+    await ensureDatabase(client, parsed);
+  } finally {
+    await client.end();
+  }
   console.log(`PostgreSQL ready on 127.0.0.1:${parsed.port}`);
   return cluster;
 }
