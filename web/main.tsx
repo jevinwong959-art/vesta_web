@@ -279,6 +279,7 @@ function Session({end}: {end: () => void}) {
             "quotes",
             "orders",
             "receipts",
+            "paymentEntries",
             "shipments",
             "contracts",
             "follows",
@@ -771,13 +772,14 @@ function Session({end}: {end: () => void}) {
           type: "date",
           value: today(),
         },
+        { key:"settlementRate",label:"实际结算汇率（如有）",required:false,type:"number" },
         { key: "transaction", label: "银行交易号 / Transaction ID" },
         { key: "note", label: "说明 / Note", type: "textarea" },
       ],
       submit: (v) =>
         run("receipt-create", {
           receivedAt: v.receivedAt,
-          transaction: v.transaction,
+          transaction: v.transaction,settlementRate:v.settlementRate || undefined,
           currency: v.currency,
           amount: v.amount,
           note: v.note,
@@ -2340,6 +2342,7 @@ function Session({end}: {end: () => void}) {
                           () => setAux({ kind: "verify-receipt", row: r }),
                           true,
                         )}
+                      {finance && r.status==="verified" && ["receipt-allocate","receipt-unallocate"].map(action=><React.Fragment key={action}>{btn(action==="receipt-allocate"?"补分配":"部分冲销",()=>openForm(action==="receipt-allocate"?"补分配":"部分冲销",[{key:"order",label:"订单",options:rows("orders").filter(o=>o.customer===r.customer && o.currency===r.currency && (action==="receipt-allocate"?o.status==="confirmed":r.allocations.some((a:any)=>a.order===o.id))).map(o=>({value:o.id,label:o.id}))},{key:"amount",label:"金额",type:"number"},...(action==="receipt-unallocate"?[{key:"reason",label:"冲销原因"}]:[])],action,{id:r.id,key:crypto.randomUUID()}))}</React.Fragment>)}
                       {finance &&
                         r.status === "verified" &&
                         btn("冲正", () =>
@@ -3265,6 +3268,7 @@ function Session({end}: {end: () => void}) {
                     k === "status" ? badge(String(v)) : String(v),
                   ])}
               />
+              {aux.kind==="receipts" && table(["核销日期","订单","核销/冲正","操作人"],rows("paymentEntries").filter(e=>e.receipt===aux.row.id).map(e=>[e.at,e.order,money(e.amount,e.currency),e.actor]))}
               {aux.row.allocations && (
                 <ParityTable
                   heads={["订单", "分配金额"]}
@@ -3439,10 +3443,11 @@ function Session({end}: {end: () => void}) {
                       )
                     ) : (
                       <>
-                        {detail.items.some((i: any) => i.produced < i.qty) &&
+                        {["stock-reserve","stock-release"].map((action)=> <React.Fragment key={action}>{btn(action==="stock-reserve"?"分配现货":"释放现货",()=>openForm(action==="stock-reserve"?"分配现货":"释放现货",[{key:"product",label:"商品",options:detail.items.map((i:any)=>({value:i.product,label:i.sku}))},{key:"qty",label:"数量",type:"number",value:1}],action,{id:detail.id,key:crypto.randomUUID()}))}</React.Fragment>)}
+                        {detail.items.some((i: any) => i.produced + (i.reservedStock||0) < i.qty) &&
                           btn("分批生产入库", () => batch(detail, false))}
                         {detail.items.some(
-                          (i: any) => i.shipped < i.produced,
+                          (i: any) => i.shipped < i.produced + (i.reservedStock||0),
                         ) && btn("分批发运", () => batch(detail, true), true)}
                       </>
                     )}

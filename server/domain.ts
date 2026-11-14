@@ -131,6 +131,7 @@ export async function listData(u: User, kind: string) {
     "ledger",
     "settings",
     "adjustments",
+    "paymentEntries",
   ];
   if (!supported.includes(kind)) throw new NotFoundException();
   return read(async (db) => {
@@ -772,6 +773,7 @@ export async function action(
           .object({
             transaction: text,
             receivedAt: day.optional(),
+            settlementRate: z.coerce.number().positive().finite().optional(),
             currency: z.enum(["CNY", "USD"]),
             amount: amount.refine((x) => x > 0),
             allocations: z
@@ -831,38 +833,55 @@ export async function action(
         });
         break;
       }
+      case "receipt-allocate":
+      case "receipt-unallocate":
       case "receipt-verify":
       case "receipt-reverse": {
         allow(u, ["owner"]);
         const r = await scoped(db, u, "receipts", text.parse(b.id));
-        const reverse = actionName === "receipt-reverse";
-        if (r.status === (reverse ? "reversed" : "verified")) return r;
-        if (r.status !== (reverse ? "verified" : "pending"))
-          fail("收款状态不允许此操作");
-        if (reverse) text.parse(b.reason);
-        for (const a of r.allocations) {
-          const o = await required(db, "orders", a.order);
-          const paid = money(
-            new Decimal(o.paid).plus(reverse ? -a.amount : a.amount),
-          );
-          if (paid < 0 || paid > o.total) fail("核销金额超出余额");
-          await db.put("orders", {
-            ...o,
-            paid,
-            status:
-              !reverse &&
-              paid === o.total &&
-              o.items.every((i: any) => i.delivered === i.qty)
-                ? "completed"
-                : "confirmed",
-          });
+        const reversing = actionName === "receipt-reverse";
+        const verifying = actionName === "receipt-verify";
+        const edit = !reversing && !verifying;
+        const negative = reversing || actionName === "receipt-unallocate";
+        const at = businessNow().toISOString();
+        const allocations: {order:string;amount:number}[] = structuredClone(r.allocations);
+        const change = edit ? z.object({order:text,amount:amount.refine(x=>x>0),key:text}).parse(b) : undefined;
+        const reason = negative ? text.parse(b.reason) : undefined;
+        const signature = JSON.stringify([u.id,r.id,actionName,change?.order,change?.amount,reason]);
+        if(change) {
+          const previous = await db.get("operations",change.key);
+          if(previous) {
+            if(previous.signature !== signature) fail("幂等键冲突");
+            return previous.result;
+          }
         }
-        out = await db.put("receipts", {
-          ...r,
-          status: reverse ? "reversed" : "verified",
-          verifiedBy: u.id,
-          reason: reverse ? b.reason : undefined,
-        });
+        if ((verifying && r.status==="verified") || (reversing && r.status==="reversed")) return r;
+        if(r.status !== (verifying ? "pending" : "verified")) fail("收款状态不允许此操作");
+        const changes = change ? [change] : allocations;
+        if(change) {
+          const current = allocations.find(x=>x.order===change.order);
+          const value = money(new Decimal(current?.amount || 0).plus(negative ? -change.amount : change.amount));
+          if(value<0) fail("超过本单已核销金额");
+          if(current) current.amount=value;
+          else allocations.push({order:change.order,amount:value});
+          if(allocations.reduce((sum,x)=>sum.plus(x.amount),new Decimal(0)).gt(r.amount)) fail("超过收款可分配余额");
+        }
+        for (const a of changes) {
+          if (!a.amount) continue;
+          const o = await scoped(db,u,"orders",a.order);
+          if(o.customer!==r.customer || o.currency!==r.currency || o.status==="cancelled" || (!negative && o.status!=="confirmed")) fail("订单状态、客户或币种不允许核销");
+          const delta = negative ? -a.amount : a.amount;
+          const paid = money(new Decimal(o.paid).plus(delta));
+          if (paid < 0 || paid > o.total) fail("核销金额超出余额");
+          await db.put("orders", {...o,paid,
+            released: o.released && paid >= money(new Decimal(o.total).times(o.depositPct).div(100)),
+            status:paid===o.total && o.items.every((i:any)=>i.delivered===i.qty) ? "completed":"confirmed"});
+          await db.put("paymentEntries",{id:uid("PE"),receipt:r.id,customer:r.customer,order:o.id,currency:r.currency,amount:delta,actor:u.id,at,reason,action:actionName});
+        }
+        out = await db.put("receipts", {...r, originalAllocations:r.originalAllocations || r.allocations,allocations:allocations.filter(a=>a.amount>0),
+          status:reversing?"reversed":"verified",verifiedBy:verifying?u.id:r.verifiedBy,
+          ...(reversing?{reversedBy:u.id,reversedAt:at,reason}:{}),...(verifying?{verifiedAt:at}:{})});
+        if(change) await db.put("operations",{id:change.key,signature,result:out});
         break;
       }
       case "order-release": {
@@ -874,6 +893,8 @@ export async function action(
         out = await db.put("orders", { ...o, released: true });
         break;
       }
+      case "stock-reserve":
+      case "stock-release":
       case "order-produce":
       case "order-ship": {
         allow(u, ["manager"]);
@@ -893,12 +914,12 @@ export async function action(
         const o = await scoped(db, u, "orders", v.id);
         const old = await db.get("operations", v.key);
         if (old) {
-          if (old.action !== actionName || old.entity !== v.id)
+          if (old.action !== actionName || old.entity !== v.id || (old.signature && old.signature !== JSON.stringify(v)))
             fail("幂等键已用于其他操作");
-          return o;
+          return old.result || o;
         }
         if (o.status !== "confirmed") fail("订单不在履约状态");
-        if (!o.released) fail("请先释放生产");
+        if (actionName !== "stock-release" && (!o.released || o.paid < money(new Decimal(o.total).times(o.depositPct).div(100)))) fail("请先核实预付款并释放履约");
         const index = o.items.findIndex((i: any) => i.product === v.product);
         if (index < 0) fail("订单无此商品");
         const i = { ...o.items[index] },
@@ -908,7 +929,7 @@ export async function action(
           text.parse(v.carrier);
           text.parse(v.tracking);
           if (v.mode === "sea" && !v.container?.trim()) fail("海运请填写柜号");
-          if (i.shipped + v.qty > i.produced) fail("发货超过已生产数量");
+          if (i.shipped + v.qty > i.produced + (i.reservedStock || 0)) fail("发货超过已生产数量");
           if (p.stock < v.qty || p.reserved < v.qty) fail("预留库存不足");
           i.shipped += v.qty;
           p.stock -= v.qty;
@@ -927,8 +948,16 @@ export async function action(
             delivered: false,
             at: businessNow().toISOString(),
           });
+        } else if(actionName === "stock-reserve") {
+          if(p.stock-p.reserved < v.qty || i.produced+(i.reservedStock||0)+v.qty>i.qty) fail("现货不足或超过本单需求");
+          i.reservedStock=(i.reservedStock||0)+v.qty;
+          p.reserved+=v.qty;
+        } else if(actionName === "stock-release") {
+          if(v.qty>Math.min(i.reservedStock||0,i.produced+(i.reservedStock||0)-i.shipped)) fail("超过可释放的现货");
+          i.reservedStock-=v.qty;
+          p.reserved-=v.qty;
         } else {
-          if (i.produced + v.qty > i.qty) fail("生产超过订单数量");
+          if (i.produced + (i.reservedStock||0) + v.qty > i.qty) fail("生产超过订单数量");
           i.produced += v.qty;
           p.stock += v.qty;
           p.reserved += v.qty;
@@ -940,15 +969,16 @@ export async function action(
           product: p.id,
           order: o.id,
           customer: o.customer,
-          qty: ship ? -v.qty : v.qty,
-          type: ship ? "shipment" : "production",
+          qty: ship ? -v.qty : actionName==="order-produce" ? v.qty : 0,
+          reservedDelta: ship || actionName==="stock-release" ? -v.qty : v.qty,
+          type: ship ? "shipment" : actionName==="order-produce" ? "production" : actionName,
           actor: u.id,
           at: businessNow().toISOString(),
         });
         await db.put("operations", {
           id: v.key,
           action: actionName,
-          entity: v.id,
+          entity: v.id, signature:JSON.stringify(v),result:o,
         });
         out = await db.put("orders", o);
         break;
@@ -1122,7 +1152,7 @@ export async function action(
       case "order-cancel": {
         allow(u, ["owner", "manager"]);
         const o = await scoped(db, u, "orders", text.parse(b.id));
-        if (o.items.some((i: any) => i.produced > 0) || o.paid > 0)
+        if (o.items.some((i: any) => i.produced > 0 || i.reservedStock > 0) || o.paid > 0)
           fail(
             "已有生产或回款，需先走人工业务核对；当前只允许取消未履约、未收款订单",
           );
@@ -1141,13 +1171,13 @@ export async function action(
         const o = await scoped(db, u, "orders", v.id);
         const op = await db.get("operations", v.key);
         if (op) {
-          if (op.entity !== o.id || op.action !== actionName)
+          if (op.entity !== o.id || op.action !== actionName || (op.signature && op.signature !== JSON.stringify(v)))
             fail("幂等键冲突");
-          return o;
+          return op.result || o;
         }
         if (o.status !== "confirmed") fail("订单不在履约状态");
         const i = o.items.find((i: any) => i.product === v.product);
-        if (!i || v.qty > i.qty - i.produced) fail("只能取消尚未生产的数量");
+        if (!i || v.qty > i.qty - i.produced - (i.reservedStock || 0)) fail("只能取消尚未生产的数量");
         const originalItems = o.originalItems || structuredClone(o.items);
         const originalTotal = o.originalTotal ?? o.total;
         i.qty -= v.qty;
@@ -1193,7 +1223,7 @@ export async function action(
         await db.put("operations", {
           id: v.key,
           action: actionName,
-          entity: o.id,
+          entity: o.id,signature:JSON.stringify(v),result:out,
         });
         break;
       }

@@ -1352,3 +1352,32 @@ test("customer writes, portal fields and delegated approval enforce identity", a
   await act("sales","quote-submit",{id:q.id});
   await act("manager","quote-decide",{id:q.id,approve:true,note:"created this"},403);
 });
+
+test("cancellation, deposit reversal, stock reservations and allocation entries",async()=>{
+  async function sale(){
+    const q=await act("sales","quote-save",{customer:"C-001",currency:"CNY",items:[{product:"P-001",qty:100,price:48}],depositPct:30,valid:"2099-01-01",eta:"2099-02-01"});
+    await act("sales","quote-submit",{id:q.id});
+    for(const actor of (await request("owner","detail/quotes/"+q.id)).approvers) await act(actor,"quote-decide",{id:q.id,approve:true,note:"approved"});
+    await act("sales","quote-publish",{id:q.id}); return act("buyer","quote-accept",{id:q.id});
+  }
+  const cancelled=await sale(), active=await sale();
+  const payment=async(o)=>act("sales","receipt-create",{transaction:randomUUID(),currency:"CNY",amount:2000,allocations:[{order:o.id,amount:1440}],note:"deposit"});
+  const stale=await payment(cancelled);
+  await act("manager","order-cancel",{id:cancelled.id,reason:"cancel"});
+  await act("owner","receipt-verify",{id:stale.id},400);
+  const r=await payment(active);
+  await act("owner","receipt-verify",{id:r.id});
+  const extra={id:r.id,order:active.id,amount:50,key:randomUUID()};
+  await act("owner","receipt-allocate",extra);
+  await act("owner","receipt-allocate",{...extra,amount:51},400);
+  await act("manager","order-release",{id:active.id});
+  const batch={id:active.id,product:"P-001",qty:20,key:randomUUID()};
+  await act("manager","stock-reserve",batch);
+  await act("manager","stock-reserve",{...batch,qty:21},400);
+  await act("manager","order-ship",{...batch,key:randomUUID(),carrier:"fixture",tracking:"test"});
+  await act("owner","receipt-unallocate",{...extra,key:randomUUID(),amount:60,reason:"correct allocation"});
+  await act("manager","order-produce",{...batch,key:randomUUID()},400);
+  const current=await request("owner","detail/orders/"+active.id);
+  assert.equal(current.paid,1430); assert.equal(current.released,false);
+  assert.equal(current.items[0].shipped,20); assert.equal(current.items[0].produced,0);
+});

@@ -145,7 +145,7 @@ function stageText(o: Row) {
       : "待收预付款";
   if (o.items.every((i: any) => i.delivered >= i.qty)) return "已签收待尾款";
   if (o.items.some((i: any) => i.shipped > 0)) return "运输 / 分批发货";
-  if (o.items.every((i: any) => i.produced >= i.qty)) return "待发运";
+  if (o.items.every((i: any) => i.produced + (i.reservedStock || 0) >= i.qty)) return "待发运";
   return "生产 / 备货";
 }
 export function orderStage(o: Row, en = false) {
