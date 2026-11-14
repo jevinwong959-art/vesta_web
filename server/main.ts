@@ -37,6 +37,12 @@ import { scheduledFx } from "./fx";
 import { detailView, searchView, businessExport } from "./views";
 import { templates, previewImport, commitImport } from "./imports";
 
+const localHttps = process.env.LOCAL_HTTPS_PFX;
+const port = Number(process.env.PORT || (localHttps ? 443 : 3100));
+const siteOrigin = localHttps
+  ? new URL(`https://uat.vestaww.shop:${port}`).origin
+  : `http://127.0.0.1:${port}`;
+
 @Catch()
 class Errors implements ExceptionFilter {
   catch(e: any, host: ArgumentsHost) {
@@ -96,7 +102,7 @@ class Api {
     res.cookie("vesta_session", result.token, {
       httpOnly: true,
       sameSite: "strict",
-      secure: false,
+      secure: Boolean(localHttps),
       path: "/",
       maxAge: 8 * 3600000,
     });
@@ -398,7 +404,7 @@ class Api {
         id: uid("MAIL"),
         recipient: v.username,
         subject: "本地密码恢复（15分钟有效）",
-        body: `http://127.0.0.1:${process.env.PORT || 3100}/?reset=${token}`,
+        body: `${siteOrigin}/?reset=${token}`,
         sensitive: true,
         status: "captured",
         channel: "local-only",
@@ -576,6 +582,7 @@ async function main() {
   await migrate();
   await seed();
   const app = await NestFactory.create(AppModule, {
+    httpsOptions: localHttps ? { pfx: await readFile(localHttps) } : undefined,
     logger: ["error", "warn", "log"],
     bodyParser: false,
   });
@@ -594,10 +601,12 @@ async function main() {
   );
   app.use(json({ limit: "8mb" }));
   app.use(cookieParser());
-  const origins = (
-    process.env.APP_ORIGINS ||
-    "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3100,http://localhost:3100"
-  ).split(",");
+  const origins = localHttps
+    ? [siteOrigin]
+    : (
+        process.env.APP_ORIGINS ||
+        "http://127.0.0.1:5173,http://localhost:5173,http://127.0.0.1:3100,http://localhost:3100"
+      ).split(",");
   app.use((req: Request, res: Response, next: () => void) => {
     res.setHeader("Cache-Control", "no-store");
     if (
@@ -612,8 +621,8 @@ async function main() {
   });
   app.use(express.static(resolve("dist/web")));
   app.useGlobalFilters(new Errors());
-  await app.listen(Number(process.env.PORT || 3100), "127.0.0.1");
-  console.log(`Vesta local: http://127.0.0.1:${process.env.PORT || 3100}`);
+  await app.listen(port, "127.0.0.1");
+  console.log(`Vesta local: ${siteOrigin}`);
   let busy = false;
   const tick = async () => {
     if (busy) return;
