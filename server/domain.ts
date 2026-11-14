@@ -6,6 +6,7 @@ import {
 import { z } from "zod";
 import Decimal from "decimal.js";
 import { RecordData, Store, read, transaction, uid } from "./db";
+import {notifyCompany,enqueueMail} from "./mail";
 import { User, allow } from "./auth";
 import { businessDay, businessNow } from "./clock";
 import { cataloguePricing } from "./pricing";
@@ -152,9 +153,10 @@ export async function listData(u: User, kind: string) {
     if (kind === "audits") allow(u, ["owner"]);
     if (kind === "mails") allow(u, ["owner", "manager"]);
     if (kind === "rates") allow(u, ["owner", "manager", "sales"]);
-    if (kind === "settings") allow(u, ["owner", "manager"]);
+    if (kind === "settings") allow(u, ["owner", "manager","sales"]);
     let rows = await db.all(kind);
     if (kind === "products") rows = await cataloguePricing(db, u.role==="customer"?rows.filter(p=>p.listed!==false):rows);
+    if(kind==="settings" && u.role==="sales") rows=rows.filter(r=>r.id==="rules").map(r=>({id:r.id,orderDays:r.orderDays,quoteDays:r.quoteDays,customerActive:r.customerActive,customerProspect:r.customerProspect,approvalHours:r.approvalHours,escalationDays:r.escalationDays}));
     if (kind === "rates")
       rows = rows.map((r) => ({
         ...r,
@@ -743,6 +745,7 @@ export async function action(
         ))
           await db.put("quotes", { ...old, published: false });
         out = await db.put("quotes", { ...q, published: true });
+        await notifyCompany(db,q.customer,"quotes",q.id,"quote-publish","新报价 / Quotation published");
         break;
       }
       case "quote-accept": {
@@ -944,7 +947,7 @@ export async function action(
           i.shipped += v.qty;
           p.stock -= v.qty;
           p.reserved -= v.qty;
-          await db.put("shipments", {
+          const shipment=await db.put("shipments", {
             id: uid("SH"),
             order: o.id,
             customer: o.customer,
@@ -958,6 +961,7 @@ export async function action(
             delivered: false,
             at: businessNow().toISOString(),
           });
+          await notifyCompany(db,o.customer,"orders",o.id,"shipped-"+shipment.id,"订单已发运 / Shipment dispatched");
         } else if(actionName === "stock-reserve") {
           if(p.stock-p.reserved < v.qty || i.produced+(i.reservedStock||0)+v.qty>i.qty) fail("现货不足或超过本单需求");
           i.reservedStock=(i.reservedStock||0)+v.qty;
@@ -997,6 +1001,7 @@ export async function action(
         allow(u, ["manager"]);
         const s = await scoped(db, u, "shipments", text.parse(b.id));
         if (s.delivered) return s;
+        await notifyCompany(db,s.customer,"orders",s.order,"delivered-"+s.id,"货物已签收 / Delivery recorded");
         const o = await required(db, "orders", s.order);
         const i = o.items.find((i: any) => i.product === s.product);
         i.delivered += s.qty;
@@ -1300,6 +1305,7 @@ export async function scanReminders() {
     const rule = await required(db, "settings", "rules");
     const now = businessNow().getTime();
     let added = 0;
+    const manager=(await db.client.query("SELECT id FROM users WHERE active AND role='owner' ORDER BY (id='owner') DESC,id LIMIT 1")).rows[0]?.id;
     const candidates: any[] = [];
     for (const c of await db.all("customers")) {
       const active = (await db.all("orders")).some(
@@ -1356,7 +1362,7 @@ export async function scanReminders() {
           candidates.push({
             customer: o.customer,
             entity: o.id,
-            recipient: "owner",
+            recipient: manager,
             title: "尾款到期，核对回款 / Payment due",
             due: Date.parse(o.balanceDue + "T09:00:00+08:00"),
           });
@@ -1366,7 +1372,8 @@ export async function scanReminders() {
       for (const level of now - t.due >= rule.escalationDays * 86400000
         ? ["normal", "escalation"]
         : ["normal"]) {
-        const recipient = level === "escalation" ? "owner" : t.recipient;
+        const recipient = level === "escalation" ? manager : t.recipient;
+        if(!recipient)continue;
         const key = `${t.entity}:${t.title}:${t.due}:${recipient}:${level}`;
         activeKeys.add(key);
         if (await db.get("notifications", key)) continue;
@@ -1378,20 +1385,13 @@ export async function scanReminders() {
           read: false,
           at: businessNow().toISOString(),
         });
-        await db.put("mails", {
-          id: uid("MAIL"),
-          recipient,
-          subject: t.title,
-          body: `${t.entity} 请登录处理 / Please sign in to review.`,
-          status: "captured",
-          channel: "local-only",
-          at: businessNow().toISOString(),
-        });
+        const email=(await db.client.query("SELECT email FROM users WHERE id=$1 AND active",[recipient])).rows[0]?.email;
+        await enqueueMail(db,recipient,email,t.title,t.entity+" 请登录处理 / Please sign in to review.");
         added++;
       }
     }
     for (const n of await db.all("notifications"))
-      if (!activeKeys.has(n.id) && !n.resolved)
+      if (!n.event && !activeKeys.has(n.id) && !n.resolved)
         await db.put("notifications", { ...n, resolved: true });
     return { added };
   });

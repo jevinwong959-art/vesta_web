@@ -186,7 +186,7 @@ function Session({end}: {end: () => void}) {
   const [user, setUser] = useState<User | null>(null),
     [ready, setReady] = useState(false),
     [page, setPage] = useState("dashboard"),
-    [lang, setLang] = useState("zh"),
+    [lang, setLang] = useState(localStorage.getItem("vesta-language")||"zh"),
     [data, setData] = useState<Record<string, Row[]>>({}),
     [error, setError] = useState(""),
     [notice, setNotice] = useState(""),
@@ -292,7 +292,7 @@ function Session({end}: {end: () => void}) {
             "notifications",
             ...(["owner", "manager"].includes(user.role)
               ? ["settings", "mails"]
-              : []),
+              : ["settings"]),
             ...(user.role === "owner" ? ["audits"] : []),
           ];
       const result = await Promise.all(
@@ -595,6 +595,7 @@ function Session({end}: {end: () => void}) {
     setDetail({ ...order, detailKind: "orders" });
   }
   function openTask(n: Row) {
+    if(n.kind==="contracts"){const c=rows("contracts").find(c=>c.id===n.entity);if(c){setAux({kind:"contracts",row:c});return;}}
     for (const kind of ["customers", "orders", "quotes"]) {
       const row = rows(kind).find((r) => r.id === n.entity);
       if (!row) continue;
@@ -1445,6 +1446,7 @@ function Session({end}: {end: () => void}) {
                 </p>
               </div>
               <div className="heading-actions">
+                {page==="customers" && sales && btn("邀请公司联系人",()=>setForm({title:"邀请公司联系人",fields:[{key:"customer",label:"客户公司",options:customerOptions},{key:"email",label:"邀请邮箱",type:"email"}],submit:async v=>{await api("invites",v);await load();setNotice("邀请已加入邮件队列")}}))}
                 {page === "settings" &&
                   user.role === "owner" &&
                   btn(
@@ -1458,6 +1460,7 @@ function Session({end}: {end: () => void}) {
                             label: "登录账号（小写字母开头）",
                           },
                           { key: "name", label: "显示姓名" },
+                          {key:"email",label:"账号邮箱",type:"email"},
                           { key:"team", label:"团队编号", value:"default" },
                           {
                             key: "role",
@@ -2714,15 +2717,15 @@ function Session({end}: {end: () => void}) {
           {page === "mails" && (
             <>
               <div className="notice-box">
-                本地邮件捕获箱。消息仅保存在本地数据库，未向真实邮箱发送。
+                邮件投递记录。SMTP 返回接受后标记已发送；本地捕获记录可按状态区分。
               </div>
               <section className="card section-gap">
                 {table(
-                  ["收件账号", "主题", "正文", "时间"],
+                  ["收件账号", "主题", "正文","投递状态", "时间"],
                   filtered("mails").map((m) => [
                     m.recipient,
                     m.subject,
-                    m.body,
+                    m.body, m.status,
                     new Date(m.at).toLocaleString(),
                   ]),
                 )}

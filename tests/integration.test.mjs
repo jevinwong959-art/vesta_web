@@ -1225,6 +1225,14 @@ test("self registration creates isolated customers, rejects privilege injection 
     ),
   );
   assert.deepEqual(responses.map((r) => r.status).sort(), [201, 400]);
+  async function verify(username) {
+    const message=(await request("owner","data/mails")).find(m=>m.recipient===username && m.subject.includes("Verify"));
+    const token=new URL(message.body).searchParams.get("verify");
+    await request(null,"register/verify",{token},201);
+    await request(null,"register/verify",{token},400);
+  }
+  await request(null,"login",{username:body.username,password:body.password},401);
+  await verify(body.username);
   const r = await fetch(url + "login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1244,6 +1252,7 @@ test("self registration creates isolated customers, rejects privilege injection 
   await request("self", "users", undefined, 403);
   await request("self", "data/mails", undefined, 403);
   await request(null, "register", { ...body, username: "self_second" }, 201);
+  await verify("self_second");
   const second = await request(
     null,
     "login",
@@ -1397,4 +1406,22 @@ test("formal PDFs download in both languages and malformed signed files are reje
   await act("manager","product-listing",{id:"P-001",listed:false});
   assert(!(await request("buyer","data/products")).some(p=>p.id==="P-001"));
   await act("buyer","inquiry-create",{items:[{product:"P-001",qty:100}],eta:"2099-01-01"},400);
+});
+
+test("company invitations bind email and company and reject replay",async()=>{
+  const email="colleague@audit.example";
+  await request("sales","invites",{customer:"C-002",email},403);
+  await request("sales","invites",{customer:"C-001",email},201);
+  const messages=()=>request("owner","data/mails");
+  const invitation=new URL((await messages()).find(m=>m.recipient===email).body).searchParams.get("invite");
+  const body={username:"colleague",name:"Demo buyer",company:"Untrusted company",password:"Fictional12345!",email,invite:invitation};
+  await request(null,"register",{...body,email:"other@audit.example"},400);
+  await request(null,"register",body,201);
+  const token=new URL((await messages()).find(m=>m.recipient==="colleague").body).searchParams.get("verify");
+  await request(null,"register/verify",{token},201);
+  const user=await request(null,"login",{username:body.username,password:body.password},201);
+  assert.equal(user.customer,"C-001");
+  await request(null,"register",{...body,username:"replayed"},400);
+  assert((await request("buyer","data/notifications")).some(n=>n.kind==="contracts"));
+  assert(!(await request("buyer2","data/notifications")).some(n=>n.customer==="C-001"));
 });

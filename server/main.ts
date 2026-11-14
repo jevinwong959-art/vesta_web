@@ -34,6 +34,7 @@ import {PDFDocument} from "pdf-lib";
 import {quotationPdf} from "./quotation";
 import sharp from "sharp";
 import { signatureFields } from "./domain";
+import {enqueueMail,deliverMail,notifyCompany} from "./mail";
 import { seed } from "./seed";
 import { authenticate, login, allow, digest, hashPassword, User } from "./auth";
 import { action, listData, canCustomer, scanReminders } from "./domain";
@@ -133,7 +134,8 @@ class Api {
         password: z.string().min(10).max(128),
         name: z.string().trim().min(1).max(80),
         company: z.string().trim().min(1).max(120),
-        email: z.email().max(254),
+        email: z.email().max(254).transform(v=>v.toLowerCase()),
+        invite:z.string().regex(/^[a-f0-9]{64}$/).optional(),
       })
       .strict()
       .parse(body);
@@ -146,38 +148,46 @@ class Api {
         ).rowCount
       )
         throw new BadRequestException("账号已存在，请更换账号或找回密码");
-      const owner = (
-        await db.client.query(
-          "SELECT id FROM users WHERE active=true AND role IN ('sales','manager','owner') ORDER BY CASE role WHEN 'sales' THEN 0 ELSE 1 END,id LIMIT 1",
-        )
-      ).rows[0];
-      if (!owner)
-        throw new BadRequestException("暂时无法分配客户负责人，请联系管理员");
-      const id = uid("U"),
-        customer = uid("C"),
-        at = new Date().toISOString();
-      await db.put("customers", {
-        id: customer,
-        name: v.company,
-        en: v.company,
-        contact: v.name,
-        email: v.email,
-        country: "",
-        address: "",
-        currency: "CNY",
-        owner: owner.id,
-        since: at.slice(0, 10),
-        createdAt: at,
-        lastFollow: at,
-        tier: "C",
-        tags: ["自主注册"],
-      });
-      await db.client.query(
-        "INSERT INTO users(id,username,name,role,customer,password) VALUES($1,$2,$3,'customer',$4,$5)",
-        [id, v.username, v.name, customer, hashPassword(v.password)],
-      );
-      await db.audit(id, "customer-register", customer);
-      return { message: "客户账号已创建，请登录后完善公司资料。" };
+      const now=Date.now();
+      if((await db.all("registrations")).some(r=>r.username===v.username && !r.used && r.expires>now)) throw new BadRequestException("账号待验证 / Verification pending");
+      const invitation=v.invite?await db.get("invites",digest(v.invite)):undefined;
+      if(v.invite && (!invitation || invitation.used || invitation.expires<=now || invitation.email!==v.email)) throw new BadRequestException("邀请无效 / Invalid invitation");
+      const token=randomBytes(32).toString("hex");
+      await db.put("registrations",{id:digest(token),username:v.username,name:v.name,company:v.company,email:v.email,password:hashPassword(v.password),
+        invitation:invitation?.id,expires:now+86400000,used:false});
+      await enqueueMail(db,v.username,v.email,"验证账号 / Verify your Vesta account",siteOrigin+"/?verify="+token,true);
+      return {message:"请查看验证邮件 / Check your verification email"};
+    });
+  }
+  @Post("invites") async invite(@Req() req:Request,@Body() b:unknown){
+    const u=await this.writeUser(req);allow(u,["owner","sales","manager"]);
+    const v=z.object({customer:z.string(),email:z.email().transform(v=>v.toLowerCase())}).parse(b);
+    return transaction(async db=>{
+      if(!await canCustomer(db,u,v.customer))throw new ForbiddenException();
+      const token=randomBytes(32).toString("hex");
+      await db.put("invites",{id:digest(token),...v,used:false,expires:Date.now()+2*86400000,actor:u.id});
+      await enqueueMail(db,v.email,v.email,"客户门户邀请 / Customer portal invitation",siteOrigin+"/?auth=register&invite="+token,true);
+      await db.audit(u.id,"customer-invite",v.customer);return {ok:true};
+    });
+  }
+  @Post("register/verify") async verify(@Body() b:unknown){
+    const token=z.object({token:z.string().regex(/^[a-f0-9]{64}$/)}).parse(b).token;
+    return transaction(async db=>{
+      const r=await db.get("registrations",digest(token));
+      if(!r || r.used || r.expires<=Date.now())throw new BadRequestException("链接已过期或已使用 / Invalid or expired link");
+      if((await db.client.query("SELECT 1 FROM users WHERE username=$1",[r.username])).rowCount)throw new BadRequestException("账号已存在 / Username taken");
+      const invitation=r.invitation?await db.get("invites",r.invitation):undefined;
+      if(r.invitation && (!invitation || invitation.used || invitation.expires<=Date.now() || invitation.email!==r.email))throw new BadRequestException("邀请无效 / Invalid invitation");
+      const id=uid("U"),customer=invitation?.customer || uid("C"),at=new Date().toISOString();
+      if(!invitation){
+        const owner=(await db.client.query("SELECT id FROM users WHERE active AND role IN ('sales','manager','owner') ORDER BY CASE role WHEN 'sales' THEN 0 ELSE 1 END,id LIMIT 1")).rows[0];
+        if(!owner)throw new BadRequestException("缺少负责人 / No account owner");
+        const duplicate=(await db.all("customers")).some(c=>c.name.trim().toLowerCase()===r.company.trim().toLowerCase());
+        await db.put("customers",{id:customer,name:r.company,en:r.company,contact:r.name,email:r.email,currency:"CNY",country:"",address:"",owner:owner.id,since:at.slice(0,10),lastFollow:at,createdAt:at,tags:duplicate?["重名待核对"]:[]});
+      }else await db.put("invites",{...invitation,used:true});
+      await db.client.query("INSERT INTO users(id,username,name,role,customer,email,password) VALUES($1,$2,$3,'customer',$4,$5,$6)",[id,r.username,r.name,customer,r.email,r.password]);
+      await db.put("registrations",{...r,password:undefined,used:true});await db.audit(id,"verified-registration",customer);
+      return {message:"邮箱验证成功，请登录 / Email verified. Please sign in."};
     });
   }
   @Post("logout") async logout(@Req() req: Request, @Res() res: Response) {
@@ -320,6 +330,7 @@ class Api {
         name: z.string().min(1).max(80),
         role: z.enum(["owner", "manager", "sales", "customer"]),
         customer: z.string().optional(),
+        email:z.email().optional(),
         team: z.string().trim().min(1).max(80).default("default"),
         password: z.string().min(10).max(128),
       })
@@ -340,14 +351,14 @@ class Api {
         throw new BadRequestException("账号已存在");
       const id = uid("U");
       await db.client.query(
-        "INSERT INTO users(id,username,name,role,customer,password,team) VALUES($1,$2,$3,$4,$5,$6,$7)",
+        "INSERT INTO users(id,username,name,role,customer,password,team,email) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
         [
           id,
           v.username,
           v.name,
           v.role,
           v.role === "customer" ? v.customer : null,
-          hashPassword(v.password), v.team,
+          hashPassword(v.password), v.team, v.email,
         ],
       );
       await db.put("mails", {
@@ -393,7 +404,7 @@ class Api {
     await transaction(async (db) => {
       const user = (
         await db.client.query(
-          "SELECT id FROM users WHERE username=$1 AND active=true",
+          "SELECT id,email FROM users WHERE username=$1 AND active=true",
           [v.username],
         )
       ).rows[0];
@@ -405,19 +416,10 @@ class Api {
         expires: Date.now() + 15 * 60 * 1000,
         used: false,
       });
-      await db.put("mails", {
-        id: uid("MAIL"),
-        recipient: v.username,
-        subject: "本地密码恢复（15分钟有效）",
-        body: `${siteOrigin}/?reset=${token}`,
-        sensitive: true,
-        status: "captured",
-        channel: "local-only",
-        at: new Date().toISOString(),
-      });
+      await enqueueMail(db,v.username,user.email,"密码恢复 / Reset password (15 min)",siteOrigin+"/?reset="+token,true);
     });
     return {
-      message: "如账号有效，恢复链接已写入本地邮件捕获箱，请联系管理员查看。",
+      message: "如账号有效，将生成恢复邮件 / Check your email for the recovery link.",
     };
   }
   @Post("password/reset") async resetPassword(@Body() b: unknown) {
@@ -570,6 +572,7 @@ class Api {
         currency: o.currency,
         at: new Date().toISOString(),
       });
+      await notifyCompany(db,o.customer,"contracts",id,"contract-upload","合同可下载 / Contract available");
       await db.audit(u.id, "contract-upload", id);
       return c;
     });
@@ -672,6 +675,7 @@ async function main() {
     busy = true;
     try {
       await scanReminders();
+      await deliverMail();
       await scheduledFx();
     } catch (e) {
       console.error("background", e);
