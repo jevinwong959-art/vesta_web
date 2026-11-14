@@ -40,6 +40,10 @@ async function required(db: Store, kind: string, id: string) {
 export async function canCustomer(db: Store, u: User, id: string) {
   const c = await db.get("customers", id);
   if (!c) return false;
+  if (u.role === "manager") {
+    const member = await db.client.query("SELECT 1 FROM users WHERE id=$1 AND team=$2", [c.owner, u.team]);
+    return !!member.rowCount;
+  }
   return u.role === "customer"
     ? u.customer === id
     : u.role === "sales"
@@ -50,6 +54,32 @@ async function scoped(db: Store, u: User, kind: string, id: string) {
   const r = await required(db, kind, id);
   if (!(await canCustomer(db, u, r.customer))) throw new ForbiddenException();
   return r;
+}
+const publicFields: Record<string,string> = {
+  customers:"id name en country contact phone email currency address assignedContact",
+  products:"id sku kind name en category spec specEn unit safe stock reserved price usd lead moq pricingFx photo",
+  inquiries:"id customer product qty type currency address eta note status items order createdAt",
+  quotes:"id revision customer inquiry currency total depositPct valid eta balanceDue paymentTerms terms port destination taxNotes note freight fees discount status published customerSnapshot items fx",
+  orders:"id quote customer currency total paid depositPct valid eta balanceDue paymentTerms terms port destination taxNotes note freight fees discount status released confirmedAt createdAt customerSnapshot items fx",
+  contracts:"id order customer group version name fileName bytes valid terms currency amount status at signedAt",
+  shipments:"id order customer product qty mode carrier tracking container eta delivered deliveredAt deliveryNote at",
+  notifications:"id customer entity kind title due level read resolved at",
+  items:"product sku name en spec specEn unit qty price produced shipped delivered reservedStock cancelled",
+  fx:"id date rate source simulated stale fetchedAt updateFailed",
+  assignedContact:"name",
+};
+function publicRecord(kind:string,row:any):any {
+  const result:any = {};
+  for(const key of (publicFields[kind] || "").split(" ")) {
+    const value=row[key];
+    if(value === undefined) continue;
+    if(value === null) { result[key]=null; continue; }
+    if(key === "customerSnapshot") result[key]=publicRecord("customers",value);
+    else if(key === "items") result[key]=value.map((i:any)=>publicRecord("items",i));
+    else if(typeof value !== "object") result[key]=value;
+    else result[key]=publicRecord(key === "pricingFx" ? "fx" : key,value);
+  }
+  return result;
 }
 export function sanitize(value: any, u: User): any {
   if (Array.isArray(value)) return value.map((v) => sanitize(v, u));
@@ -175,6 +205,7 @@ export async function listData(u: User, kind: string) {
     }
     const selected: RecordData[] = [];
     for (const r of rows) {
+      if (kind === "customers" && !(await canCustomer(db,u,r.id))) continue;
       if (kind === "mails" && r.sensitive && u.role !== "owner") continue;
       if (r.customer && !(await canCustomer(db, u, r.customer))) continue;
       if (
@@ -184,7 +215,7 @@ export async function listData(u: User, kind: string) {
       )
         continue;
       if (kind === "notifications" && r.recipient !== u.id) continue;
-      selected.push(sanitize(r, u));
+      selected.push(u.role === "customer" ? publicRecord(kind,r) : sanitize(r, u));
     }
     return selected;
   });
@@ -247,8 +278,8 @@ export async function action(
         if (
           !(
             await db.client.query(
-              "SELECT id FROM users WHERE id=$1 AND role IN ('sales','manager','owner') AND active=true",
-              [owner],
+              "SELECT id FROM users WHERE id=$1 AND role IN ('sales','manager','owner') AND active=true AND ($2 <> 'manager' OR team=$3)",
+              [owner,u.role,u.team],
             )
           ).rowCount
         )
@@ -596,12 +627,14 @@ export async function action(
           q.items.some((i: any) => i.price < i.listPrice * rule.discount) ||
           converted.minus(cost).div(converted).lt(rule.margin) ||
           q.depositPct < rule.depositPct;
+        const creator = (await db.client.query("SELECT role,team FROM users WHERE id=$1", [q.createdBy])).rows[0];
+        if (!creator) fail("报价创建人待核对");
         const requiredRoles =
-          u.role === "owner"
+          creator.role === "owner"
             ? risk
               ? ["manager", "owner"]
               : ["manager"]
-            : u.role === "manager"
+            : creator.role === "manager"
               ? ["owner"]
               : risk
                 ? ["manager", "owner"]
@@ -610,8 +643,8 @@ export async function action(
         for (const role of requiredRoles) {
           const candidate = (
             await db.client.query(
-              "SELECT id FROM users WHERE role=$1 AND active=true AND id<>$2 ORDER BY (id=$1) DESC,id LIMIT 1",
-              [role, u.id],
+              "SELECT id FROM users WHERE role=$1 AND active=true AND id<>$2 AND id<>$3 AND (role<>'manager' OR team=$4) ORDER BY (id=$1) DESC,id LIMIT 1",
+              [role, u.id, q.createdBy, creator.team],
             )
           ).rows[0];
           if (!candidate) fail("缺少独立审批人，请管理配置其他有效账号");
@@ -648,7 +681,7 @@ export async function action(
         if (
           q.status !== "pending" ||
           q.approvers[q.step] !== u.id ||
-          q.submittedBy === u.id
+          (q.submittedBy === u.id || q.createdBy === u.id)
         )
           throw new ForbiddenException("不允许审批自己的版本或非当前节点");
         const step = q.step + 1;
@@ -671,6 +704,21 @@ export async function action(
             },
           ],
         });
+        break;
+      }
+      case "quote-reassign": {
+        allow(u, ["owner"]);
+        const q = await required(db,"quotes",text.parse(b.id));
+        if (q.status !== "pending") fail("仅待审批报价可改派");
+        const old = q.approvers[q.step];
+        const candidate = text.parse(b.approver);
+        const eligible = await db.client.query(
+          "SELECT 1 FROM users n JOIN users o ON o.id=$2 WHERE n.id=$1 AND n.active AND n.role=o.role AND (n.role<>'manager' OR n.team=o.team)",
+          [candidate,old]);
+        if (!eligible.rowCount || [q.createdBy,q.submittedBy,...q.approvers].includes(candidate)) fail("请选择独立且有权限的审批人");
+        const approvers = [...q.approvers];
+        approvers[q.step] = candidate;
+        out = await db.put("quotes", {...q,approvers,stepStartedAt:businessNow().toISOString(),reassignments:[...(q.reassignments || []),{from:old,to:candidate,actor:u.id,reason:text.parse(b.reason),at:businessNow().toISOString()}]});
         break;
       }
       case "quote-publish": {
@@ -959,7 +1007,7 @@ export async function action(
         if (!(await canCustomer(db, u, v.customer)))
           throw new ForbiddenException();
         const c = await required(db, v.kind, v.entity || v.customer);
-        if (v.kind !== "customers" && c.customer !== v.customer)
+        if ((v.kind === "customers" ? c.id : c.customer) !== v.customer)
           throw new ForbiddenException();
         const occurred = v.occurred || businessNow().toISOString();
         if (Date.parse(occurred) > Date.now() + 60000)
@@ -1200,6 +1248,10 @@ export async function action(
     await db.audit(u.id, actionName, out.id);
     return out;
   });
+  if (u.role === "customer") {
+    const kind:Record<string,string>={"quote-accept":"orders","customer-profile":"customers","inquiry-create":"inquiries","notification-read":"notifications"};
+    return publicRecord(kind[actionName],result);
+  }
   return sanitize(result, u);
 }
 

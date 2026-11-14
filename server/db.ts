@@ -75,5 +75,7 @@ export async function migrate() {
     CREATE TABLE IF NOT EXISTS users(id text PRIMARY KEY, username text UNIQUE NOT NULL, name text NOT NULL, role text NOT NULL, customer text, password text NOT NULL, active boolean NOT NULL DEFAULT true);
     CREATE TABLE IF NOT EXISTS sessions(token text PRIMARY KEY,user_id text NOT NULL REFERENCES users(id),csrf text NOT NULL,expires timestamptz NOT NULL);
     CREATE INDEX IF NOT EXISTS records_customer_idx ON records(kind,(data->>'customer'));
+    ALTER TABLE users ADD COLUMN IF NOT EXISTS team text NOT NULL DEFAULT 'default';
+    INSERT INTO schema_migrations(version) VALUES(2) ON CONFLICT DO NOTHING;
     INSERT INTO schema_migrations(version) VALUES(1) ON CONFLICT DO NOTHING;`);
 }

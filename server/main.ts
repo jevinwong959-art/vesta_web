@@ -268,7 +268,7 @@ class Api {
     allow(u, ["owner"]);
     return (
       await pool.query(
-        "SELECT id,username,name,role,customer,active FROM users ORDER BY username",
+        "SELECT id,username,name,role,customer,active,team FROM users ORDER BY username",
       )
     ).rows;
   }
@@ -316,6 +316,7 @@ class Api {
         name: z.string().min(1).max(80),
         role: z.enum(["owner", "manager", "sales", "customer"]),
         customer: z.string().optional(),
+        team: z.string().trim().min(1).max(80).default("default"),
         password: z.string().min(10).max(128),
       })
       .parse(b);
@@ -335,14 +336,14 @@ class Api {
         throw new BadRequestException("账号已存在");
       const id = uid("U");
       await db.client.query(
-        "INSERT INTO users(id,username,name,role,customer,password) VALUES($1,$2,$3,$4,$5,$6)",
+        "INSERT INTO users(id,username,name,role,customer,password,team) VALUES($1,$2,$3,$4,$5,$6,$7)",
         [
           id,
           v.username,
           v.name,
           v.role,
           v.role === "customer" ? v.customer : null,
-          hashPassword(v.password),
+          hashPassword(v.password), v.team,
         ],
       );
       await db.put("mails", {
@@ -370,8 +371,8 @@ class Api {
     allow(u, ["owner", "manager", "sales"]);
     return (
       await pool.query(
-        "SELECT id,name FROM users WHERE active=true AND role IN ('owner','manager','sales') AND ($1 <> 'sales' OR id=$2) ORDER BY name",
-        [u.role, u.id],
+        "SELECT id,name FROM users WHERE active=true AND role IN ('owner','manager','sales') AND ($1 <> 'sales' OR id=$2) AND ($1 <> 'manager' OR team=$3) ORDER BY name",
+        [u.role, u.id, u.team],
       )
     ).rows;
   }

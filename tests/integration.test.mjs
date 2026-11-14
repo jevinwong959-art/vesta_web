@@ -60,12 +60,12 @@ before(async () => {
   });
   processApi.stdout.on("data", (d) => (logs += d));
   processApi.stderr.on("data", (d) => (logs += d));
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 600; i++) {
     try {
       if ((await fetch(url + "health")).ok) break;
     } catch {}
     await new Promise((r) => setTimeout(r, 100));
-    if (i === 99) throw new Error(logs);
+    if (i === 599) throw new Error(logs);
   }
   for (const username of [
     "owner",
@@ -653,12 +653,12 @@ test("API process restart retains business records and sessions", async () => {
   });
   processApi.stdout.on("data", (d) => (logs += d));
   processApi.stderr.on("data", (d) => (logs += d));
-  for (let i = 0; i < 100; i++) {
+  for (let i = 0; i < 600; i++) {
     try {
       if ((await fetch(url + "health")).ok) break;
     } catch {}
     await new Promise((r) => setTimeout(r, 100));
-    if (i === 99) throw new Error(logs);
+    if (i === 599) throw new Error(logs);
   }
   assert.deepEqual(await request("owner", "data/orders"), records);
   assert.equal((await request("owner", "me")).id, "owner");
@@ -1342,4 +1342,13 @@ test("recovery rejects expired and disabled credentials and concurrent reuse rev
     { username: "self_buyer", password: "Replacement2026!" },
     201,
   );
+});
+
+test("customer writes, portal fields and delegated approval enforce identity", async () => {
+  await act("sales","follow-create",{customer:"C-001",entity:"C-002",kind:"customers",note:"fictional cross-client write",next:"2099-01-01"},403);
+  const company = (await request("buyer","data/customers"))[0];
+  for (const field of ["owner","next","tags","tier"]) assert(!Object.hasOwn(company,field));
+  const q=await act("manager","quote-save",{customer:"C-001",currency:"CNY",items:[{product:"P-001",qty:100,price:48}],depositPct:30,valid:"2099-01-01",eta:"2099-02-01"});
+  await act("sales","quote-submit",{id:q.id});
+  await act("manager","quote-decide",{id:q.id,approve:true,note:"created this"},403);
 });

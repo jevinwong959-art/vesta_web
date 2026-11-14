@@ -131,7 +131,7 @@ async function validate(
             ...(kind === "products"
               ? { stock: 0, reserved: 0, cost: null, unit: "件" }
               : {
-                  owner: u.role === "sales" ? u.id : "sales",
+                  owner: u.id,
                   lastFollow: new Date().toISOString(),
                 }),
           }

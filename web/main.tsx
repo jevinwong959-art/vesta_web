@@ -176,6 +176,10 @@ const navigation = [
   ["settings", "权限与设置", "Settings", Settings],
 ] as const;
 function App() {
+  const [generation, renew] = useState(0);
+  return <Session key={generation} end={() => renew(x => x + 1)} />;
+}
+function Session({end}: {end: () => void}) {
   const [user, setUser] = useState<User | null>(null),
     [ready, setReady] = useState(false),
     [page, setPage] = useState("dashboard"),
@@ -244,7 +248,7 @@ function App() {
         path !== "login" &&
         user?.csrf === activeSession.current
       )
-        setUser(null);
+        end();
       throw new Error(payload.message || "Request failed");
     }
     return payload;
@@ -1319,7 +1323,7 @@ function App() {
               onClick={() => {
                 void api("logout", {})
                   .then(() => {
-                    setUser(null);
+                    end();
                     setData({});
                   })
                   .catch((e) => setError(e.message));
@@ -1448,6 +1452,7 @@ function App() {
                             label: "登录账号（小写字母开头）",
                           },
                           { key: "name", label: "显示姓名" },
+                          { key:"team", label:"团队编号", value:"default" },
                           {
                             key: "role",
                             label: "角色",
@@ -1474,7 +1479,7 @@ function App() {
                             key: "password",
                             label: "初始密码（至少10位）",
                             type: "password",
-                            value: "VestaDemo2026!",
+                            value: "",
                           },
                         ],
                         submit: async (v) => {
@@ -3354,6 +3359,9 @@ function App() {
                     )}
                   </>
                 )}
+              {(detail.detailKind || page) === "quotes" && user.role === "owner" && detail.status === "pending" && btn("改派审批人",()=>openForm("改派审批人",[
+                {key:"approver",label:"替代审批人",options:rows("users").filter(u=>u.active && u.role===rows("users").find(a=>a.id===detail.approvers[detail.step])?.role && ![detail.createdBy,detail.submittedBy,...detail.approvers].includes(u.id)).map(u=>({value:u.id,label:u.name}))},
+                {key:"reason",label:"改派原因"}],"quote-reassign",{id:detail.id}))}
               {(detail?.detailKind || page) === "quotes" &&
                 detail.status === "pending" &&
                 detail.approvers?.[detail.step] === user.id && (

@@ -13,6 +13,7 @@ export type User = {
   role: string;
   customer?: string;
   csrf?: string;
+  team?: string;
 };
 export function hashPassword(password: string) {
   const salt = randomBytes(16).toString("hex");
@@ -35,7 +36,7 @@ export function allow(u: User, roles: string[]) {
 export async function authenticate(token: string | undefined): Promise<User> {
   if (!token) throw new UnauthorizedException("请先登录 / Please sign in");
   const result = await pool.query(
-    "SELECT u.id,u.username,u.name,u.role,u.customer,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=$1 AND s.expires>now() AND u.active=true",
+    "SELECT u.id,u.username,u.name,u.role,u.customer,u.team,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id WHERE s.token=$1 AND s.expires>now() AND u.active=true",
     [digest(token)],
   );
   if (!result.rows[0])
