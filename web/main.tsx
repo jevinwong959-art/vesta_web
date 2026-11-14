@@ -175,6 +175,9 @@ const navigation = [
   ["profile", "公司资料", "Company profile", Users],
   ["settings", "权限与设置", "Settings", Settings],
 ] as const;
+function productImage(p:Row){
+  return p.photo ? "/api/v1/products/"+encodeURIComponent(p.id)+"/photo" : p.kind || productKinds[p.sku] ? "/products/"+(p.kind || productKinds[p.sku])+".svg" : undefined;
+}
 function App() {
   const [generation, renew] = useState(0);
   return <Session key={generation} end={() => renew(x => x + 1)} />;
@@ -529,7 +532,7 @@ function Session({end}: {end: () => void}) {
           required: false,
         },
         { key: "safe", label: "安全库存", type: "number", value: p?.safe || 0 },
-        { key: "warehouse", label: "仓位", value: p?.warehouse || "WH-01" },
+        { key: "warehouse", label: "仓位", value: p?.warehouse || "",required:false },
         ...(user?.role === "owner"
           ? [
               {
@@ -715,6 +718,7 @@ function Session({end}: {end: () => void}) {
           ],
           value: q?.fx?.id || rows("products")[0]?.pricingFx?.id || "",
         },
+        { key:"taxNotes",label:"税费说明 / Taxes",value:q?.taxNotes||"",required:false },
         { key: "terms", label: "贸易条款 / Terms", value: q?.terms || "FOB" },
         { key: "port", label: "装运港 / Port", value: q?.port || "Shanghai" },
         {
@@ -1696,9 +1700,7 @@ function Session({end}: {end: () => void}) {
                     <span className="product-mini">
                       <img
                         src={
-                          "/products/" +
-                          (p.kind || productKinds[p.sku] || "box") +
-                          ".svg"
+                          productImage(p)
                         }
                         alt=""
                       />
@@ -1733,7 +1735,7 @@ function Session({end}: {end: () => void}) {
                       }
                     >
                       {p.stock - p.reserved < (p.safe || 0) ? "低库存 · " : ""}
-                      安全库存 {p.safe ?? "待补充"} · {p.warehouse || "WH-01"}
+                      安全库存 {p.safe ?? "待补充"} · {p.warehouse || "未登记"}
                     </small>
                   </>,
                   ...(user.role === "owner"
@@ -1749,6 +1751,16 @@ function Session({end}: {end: () => void}) {
                     <button className="btn soft" onClick={() => inquiry(p)}>
                       发起询价
                     </button>
+                    {["owner","manager"].includes(user.role) && <>
+                      {btn(p.listed===false?"上架":"下架",()=>perform("product-listing",{id:p.id,listed:p.listed===false}))}
+                      <label>商品照片<input type="file" accept="image/jpeg,image/png,image/webp" onChange={async e=>{
+                        const file=e.target.files?.[0];if(!file)return;
+                        try {
+                          if(file.size>5*1024*1024)throw Error("图片超过 5 MB");
+                          const content=await new Promise<string>((ok,fail)=>{const r=new FileReader();r.onload=()=>ok(String(r.result).split(",")[1]);r.onerror=fail;r.readAsDataURL(file)});
+                          await api("products/"+p.id+"/photo",{content});await load();
+                        }catch(err){setError((err as Error).message)}
+                      }}/></label></>}
                     {["owner", "manager"].includes(user.role) &&
                       btn("编辑", () => createProduct(p))}
                   </div>,
@@ -1843,9 +1855,7 @@ function Session({end}: {end: () => void}) {
                   <div className={"product-art art-" + (i % 6)}>
                     <img
                       src={
-                        "/products/" +
-                        (p.kind || productKinds[p.sku] || "box") +
-                        ".svg"
+                        productImage(p)
                       }
                       alt={(en ? p.en : p.name) + T(" 示意图", " illustration")}
                     />
@@ -2044,7 +2054,7 @@ function Session({end}: {end: () => void}) {
                   badge(i.status),
                   sales
                     ? i.status === "new"
-                      ? btn("创建报价", () => quote(undefined, i))
+                      ? <>{btn("创建报价", () => quote(undefined, i))}{btn("关闭申请",()=>openForm("关闭申请",[{key:"reason",label:"关闭原因"}],"inquiry-close",{id:i.id}))}</>
                       : btn("查看关联报价", () => {
                           go("quotes");
                           setQuery(i.id);
@@ -2382,7 +2392,7 @@ function Session({end}: {end: () => void}) {
                         {p.stock - p.reserved < (p.safe || 0)
                           ? "低库存 · "
                           : ""}
-                        安全库存 {p.safe ?? "待补充"} · {p.warehouse || "WH-01"}
+                        安全库存 {p.safe ?? "待补充"} · {p.warehouse || "未登记"}
                       </small>
                     </>,
                     warehouse
@@ -3153,9 +3163,7 @@ function Session({end}: {end: () => void}) {
               <img
                 className="detail-product-art"
                 src={
-                  "/products/" +
-                  (aux.row.kind || productKinds[aux.row.sku] || "box") +
-                  ".svg"
+                  productImage(aux.row)
                 }
                 alt=""
               />
@@ -3431,6 +3439,7 @@ function Session({end}: {end: () => void}) {
                     {T("商品明细 CSV", "Item details CSV")}
                   </a>
                 )}
+              {(detail.detailKind||page)==="quotes" && ["approved","accepted"].includes(detail.status) && <a className="btn" href={"/api/v1/quotes/"+detail.id+"/document.pdf?lang="+(en?"en":"zh")}>{T("下载正式 PDF","Download PDF")}</a>}
               {(detail.detailKind || page) === "orders" &&
                 warehouse &&
                 detail.status === "confirmed" && (
@@ -3580,7 +3589,7 @@ function ContractUpload({
             contract: v.get("contract") || undefined,
             name: file.name,
             content,
-            status: v.get("status"),
+            status: v.get("status"),signedAt:v.get("signedAt")||undefined,
           });
         } catch (e) {
           onError((e as Error).message);
@@ -3606,6 +3615,7 @@ function ContractUpload({
             </option>
           ))}
       </select>
+      <label>实际签署日期（已签署必填）<input name="signedAt" type="date"/></label>
       <select name="status" aria-label="签署状态">
         <option value="draft">待签署</option>
         <option value="signed">已签署</option>

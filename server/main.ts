@@ -30,6 +30,10 @@ import { promisify } from "node:util";
 import { randomBytes } from "node:crypto";
 import { pool, migrate, read, transaction, uid } from "./db";
 import { referenceDate } from "./clock";
+import {PDFDocument} from "pdf-lib";
+import {quotationPdf} from "./quotation";
+import sharp from "sharp";
+import { signatureFields } from "./domain";
 import { seed } from "./seed";
 import { authenticate, login, allow, digest, hashPassword, User } from "./auth";
 import { action, listData, canCustomer, scanReminders } from "./domain";
@@ -468,6 +472,38 @@ class Api {
       return r.rows[0];
     });
   }
+  @Get("quotes/:id/document.pdf") async quotation(@Param("id") id:string,@Query("lang") lang:string,@Req() req:Request,@Res() res:Response) {
+    const u=await authenticate(req.cookies.vesta_session);
+    const q=(await listData(u,"quotes")).find(q=>q.id===id);
+    if(!q || !["approved","accepted"].includes(q.status)) throw new ForbiddenException();
+    res.attachment("quotation-"+id+".pdf").send(await quotationPdf(q,lang==="en"));
+  }
+  @Post("products/:id/photo") async photo(@Param("id") id:string,@Req() req:Request,@Body() b:any) {
+    const u=await this.writeUser(req);allow(u,["owner","manager"]);
+    const raw=Buffer.from(z.string().max(7*1024*1024).parse(b.content),"base64");
+    if(raw.length>5*1024*1024) throw new BadRequestException("图片过大");
+    let image:Buffer;
+    try {
+      const input=sharp(raw,{limitInputPixels:24000000});
+      if(!["png","jpeg","webp"].includes((await input.metadata()).format || "")) throw Error();
+      image=await input.rotate().resize({width:1600,height:1600,fit:"inside",withoutEnlargement:true}).webp().toBuffer();
+    } catch {throw new BadRequestException("请选择有效的 JPEG、PNG 或 WebP 图片");}
+    return transaction(async db=>{
+      const p=await db.get("products",id); if(!p) throw new BadRequestException("商品不存在");
+      const path=resolve(process.env.UPLOAD_DIR || ".local/uploads");
+      await mkdir(path,{recursive:true});
+      const photo=uid("IMG")+".webp";
+      await writeFile(resolve(path,photo),image,{flag:"wx"});
+      await db.put("products",{...p,photo});await db.audit(u.id,"product-photo",id);
+      return {id,photo};
+    });
+  }
+  @Get("products/:id/photo") async readPhoto(@Param("id") id:string,@Req() req:Request,@Res() res:Response) {
+    const u=await authenticate(req.cookies.vesta_session);
+    const p=await read(db=>db.get("products",id));
+    if(!p?.photo || !/^IMG-[a-z0-9-]+\.webp$/.test(p.photo) || (u.role==="customer" && p.listed===false)) throw new ForbiddenException();
+    res.type("webp").send(await readFile(resolve(process.env.UPLOAD_DIR || ".local/uploads",p.photo)));
+  }
   @Post("contracts") async upload(@Req() req: Request, @Body() body: unknown) {
     const u = await this.writeUser(req);
     allow(u, ["owner", "manager", "sales"]);
@@ -477,7 +513,7 @@ class Api {
         contract: z.string().optional(),
         name: z.string().min(1).max(100),
         content: z.string().max(7 * 1024 * 1024),
-        status: z.enum(["draft", "signed"]).default("draft"),
+        status: z.enum(["draft", "signed"]).default("draft"), signedAt:z.string().optional(),
       })
       .parse(body);
     const buffer = Buffer.from(v.content, "base64");
@@ -487,6 +523,12 @@ class Api {
       buffer.subarray(0, 5).toString() !== "%PDF-"
     )
       throw new BadRequestException("仅接收 5MB 内 PDF 文件");
+    let pages:number;
+    try {
+      const pdf=await PDFDocument.load(buffer,{throwOnInvalidObject:true});
+      pages=pdf.getPageCount();if(pages<1 || pages>500) throw Error();
+    } catch {throw new BadRequestException("无效、加密或超过500页的 PDF");}
+    const signature=v.status==="signed"?signatureFields(v.signedAt,u):{status:"draft"};
     return transaction(async (db) => {
       const o = await db.get("orders", v.order);
       if (!o || !(await canCustomer(db, u, o.customer)))
@@ -521,7 +563,7 @@ class Api {
         customer: o.customer,
         name: archive?.name || v.name,
         fileName: v.name,
-        status: v.status,
+        ...signature,pages,
         bytes: buffer.length,
         version: archive?.version || 1,
         amount: archive?.amount || o.total,

@@ -154,7 +154,7 @@ export async function listData(u: User, kind: string) {
     if (kind === "rates") allow(u, ["owner", "manager", "sales"]);
     if (kind === "settings") allow(u, ["owner", "manager"]);
     let rows = await db.all(kind);
-    if (kind === "products") rows = await cataloguePricing(db, rows);
+    if (kind === "products") rows = await cataloguePricing(db, u.role==="customer"?rows.filter(p=>p.listed!==false):rows);
     if (kind === "rates")
       rows = rows.map((r) => ({
         ...r,
@@ -222,6 +222,9 @@ export async function listData(u: User, kind: string) {
   });
 }
 
+export function signatureFields(signedAt:unknown,user:User) {
+  return {status:"signed",signedAt:day.parse(signedAt),signedBy:user.id};
+}
 export async function action(
   u: User,
   actionName: string,
@@ -294,6 +297,12 @@ export async function action(
           createdAt: previous?.createdAt || businessNow().toISOString(),
           lastFollow: previous?.lastFollow || businessNow().toISOString(),
         });
+        break;
+      }
+      case "product-listing": {
+        allow(u,["owner","manager"]);
+        const p=await required(db,"products",text.parse(b.id));
+        out=await db.put("products",{...p,listed:z.boolean().parse(b.listed)});
         break;
       }
       case "product-save": {
@@ -393,6 +402,7 @@ export async function action(
         const items = [];
         for (const i of input) {
           const p = await required(db, "products", i.product);
+          if(p.listed===false) fail("商品已下架 / Product withdrawn");
           if (i.qty < p.moq) fail("数量低于 MOQ");
           items.push({
             ...i,
@@ -471,9 +481,7 @@ export async function action(
         if (c.status === "signed") return c;
         out = await db.put("contracts", {
           ...c,
-          status: "signed",
-          signedAt: day.parse(b.signedAt),
-          signedBy: u.id,
+          ...signatureFields(b.signedAt,u),
         });
         break;
       }
@@ -492,6 +500,7 @@ export async function action(
               .max(100),
             depositPct: z.coerce.number().min(0).max(100),
             balanceDue: day.optional(),
+            taxNotes:z.string().max(1000).default(""),
             paymentTerms: z.string().max(1000).optional(),
             valid: day,
             eta: day,
@@ -548,6 +557,7 @@ export async function action(
         let total = new Decimal(0);
         for (const item of v.items) {
           const p = await required(db, "products", item.product);
+          if(p.listed===false) fail("商品已下架 / Product withdrawn");
           if (item.qty < p.moq) fail("商品数量低于 MOQ");
           const line = {
             ...item,

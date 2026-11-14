@@ -1,3 +1,5 @@
+import {PDFDocument} from "pdf-lib";
+async function validPdf(){const doc=await PDFDocument.create();doc.addPage();return Buffer.from(await doc.save()).toString("base64");}
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -373,7 +375,7 @@ test("private PDF attachments enforce customer scope and reject invalid files", 
     {
       order: order.id,
       name: "Demo contract.pdf",
-      content: Buffer.from("%PDF-1.4\n% fictional fixture").toString("base64"),
+      content: await validPdf(),
       status: "draft",
     },
     201,
@@ -1006,7 +1008,7 @@ test("contract metadata, private upload, signing and version groups retain indep
     order: o.id,
     contract: c.id,
     name: "demo.pdf",
-    content: Buffer.from("%PDF-1.4\nDemo archive").toString("base64"),
+    content: await validPdf(),
   };
   const attached = await request("sales", "contracts", body, 201);
   assert.equal(attached.id, c.id);
@@ -1380,4 +1382,19 @@ test("cancellation, deposit reversal, stock reservations and allocation entries"
   const current=await request("owner","detail/orders/"+active.id);
   assert.equal(current.paid,1430); assert.equal(current.released,false);
   assert.equal(current.items[0].shipped,20); assert.equal(current.items[0].produced,0);
+});
+
+test("formal PDFs download in both languages and malformed signed files are rejected",async()=>{
+  const q=(await request("buyer","data/quotes")).find(q=>q.status==="accepted");
+  for(const lang of ["zh","en"]){
+    const response=await fetch(url+"quotes/"+q.id+"/document.pdf?lang="+lang,{headers:{Cookie:users.buyer.cookie}});
+    assert.equal(response.status,200); assert((await PDFDocument.load(await response.arrayBuffer())).getPageCount()>0);
+  }
+  await request("sales","contracts",{order:order.id,name:"invalid.pdf",content:Buffer.from("%PDF-audit").toString("base64"),status:"signed",signedAt:"2026-11-01"},400);
+  await request("sales","contracts",{order:order.id,name:"missing-date.pdf",content:await validPdf(),status:"signed"},400);
+  const signed=await request("sales","contracts",{order:order.id,name:"signed.pdf",content:await validPdf(),status:"signed",signedAt:"2026-11-01"},201);
+  assert.equal(signed.signedBy,"sales");assert.equal(signed.pages,1);
+  await act("manager","product-listing",{id:"P-001",listed:false});
+  assert(!(await request("buyer","data/products")).some(p=>p.id==="P-001"));
+  await act("buyer","inquiry-create",{items:[{product:"P-001",qty:100}],eta:"2099-01-01"},400);
 });
