@@ -1425,3 +1425,19 @@ test("company invitations bind email and company and reject replay",async()=>{
   assert((await request("buyer","data/notifications")).some(n=>n.kind==="contracts"));
   assert(!(await request("buyer2","data/notifications")).some(n=>n.customer==="C-001"));
 });
+
+test("historical orders, opening stock and receivables reconcile under retries",async()=>{
+  async function post(kind,content){
+    const job=await request("owner","imports/"+kind+"/preview",{content},201);
+    assert(job.rows.every(r=>!r.errors.length),JSON.stringify(job.rows));
+    for(let i=0;i<2;i++)await request("owner","imports/"+job.id+"/commit",{},201);
+  }
+  await post("openingStock","sku,quantity,asOf\nTEST-IMPORT,250,2026-10-01");
+  const cols="externalId,customerExternalId,sku,qty,price,currency,confirmedAt,eta,balanceDue,depositPct,delivered";
+  const values="100,48,CNY,2026-10-01,2026-10-20,2026-10-27,30,100";
+  await post("orders",cols+"\nHIST-01,C-001,TEST-IMPORT,"+values+"\nHIST-01,C-001,VT-TM500,"+values);
+  await post("openingAR","orderExternalId,outstanding,asOf\nHIST-01,3360,2026-10-31");
+  const o=(await request("owner","data/orders")).find(o=>o.externalId==="HIST-01");
+  assert.equal(o.total,9600);assert.equal(o.paid,6240);assert.equal(o.items.length,2);
+  assert.equal((await request("owner","data/products")).find(p=>p.sku==="TEST-IMPORT").stock,250);
+});

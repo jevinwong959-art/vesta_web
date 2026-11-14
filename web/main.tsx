@@ -256,6 +256,8 @@ function Session({end}: {end: () => void}) {
     }
     return payload;
   }
+  const [connected,setConnected]=useState(false);
+  const [lastSync,setLastSync]=useState("");
   async function load() {
     if (!user) return;
     const version = ++loadVersion.current;
@@ -308,10 +310,10 @@ function Session({end}: {end: () => void}) {
       if (current()) {
         setReferenceDate(health.referenceDate);
         setReference(health.referenceDate);
-        setData(next);
+        setData(next);setConnected(true);setLastSync(new Date().toLocaleString());
       }
     } catch (error) {
-      if (current()) throw error;
+      if (current()) {setConnected(false);throw error;}
     }
   }
   useEffect(() => {
@@ -954,11 +956,11 @@ function Session({end}: {end: () => void}) {
           : id === "settings"
             ? ["owner", "manager"].includes(user?.role || "")
             : id !== "profile";
-  const go = (id: string) => {
+  const go = (id: string, filter="all") => {
     window.scrollTo({ top: 0 });
     setPage(id);
     setQuery("");
-    setStatusFilter("all");
+    setStatusFilter(filter);
     setDetail(null);
     setMobile(false);
   };
@@ -979,7 +981,10 @@ function Session({end}: {end: () => void}) {
         )
           .toLowerCase()
           .includes(query.toLowerCase()) &&
-        (statusFilter === "all" ||
+        (statusFilter === "all" || (statusFilter==="可确认" && r.status==="approved" && r.published && r.valid>=today()) ||
+         (kind==="orders" && (statusFilter===r.status || (r.status==="confirmed" && (
+           (statusFilter==="待释放" && !r.released) || (statusFilter==="待生产" && r.released && r.items.some((i:any)=>i.produced+(i.reservedStock||0)<i.qty)) ||
+           (statusFilter==="待签收" && r.items.some((i:any)=>i.shipped>i.delivered)))))) ||
           (kind === "products"
             ? page === "inventory"
               ? (r.stock - r.reserved < (r.safe || 0) ? "低库存" : "正常") ===
@@ -1389,7 +1394,7 @@ function Session({end}: {end: () => void}) {
             </button>
             <span className="connection">
               <i />
-              {T("本地数据库已连接", "Local database connected")}
+              {connected?T("本地数据库已连接","Database connected"):T("连接失败，上次同步 ","Connection failed. Last sync ")+(lastSync||"—")}
             </span>
             {portal && (
               <>
@@ -1618,6 +1623,7 @@ function Session({end}: {end: () => void}) {
                   <option value="all">
                     {T("全部状态 / 分类", "All states / categories")}
                   </option>
+                  {["confirmed","completed","待释放","待生产","待签收","可确认"].includes(statusFilter)&&<option value={statusFilter}>{statusFilter}</option>}
                   {Array.from(
                     new Set(
                       rows(page === "inventory" ? "products" : page)
@@ -3663,7 +3669,7 @@ function ImportModal({
     <div className="modal-backdrop">
       <section className="modal wide">
         <div className="modal-head">
-          <h2>{kind === "products" ? "产品" : "客户"} CSV 导入</h2>
+          <h2>{{products:"产品",customers:"客户",orders:"历史订单",openingAR:"期初应收",openingStock:"期初库存"}[kind]} CSV 导入</h2>
           <button
             className="icon-btn"
             aria-label={en ? "Close" : "关闭"}

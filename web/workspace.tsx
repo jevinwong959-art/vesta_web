@@ -35,13 +35,13 @@ export function PortalHome({
 }: {
   data: Data;
   en: boolean;
-  onGo: (p: string) => void;
+  onGo: (p: string,filter?:string) => void;
   compact?: boolean;
 }) {
   const T = (zh: string, eng: string) => (en ? eng : zh),
     c = data.customers?.[0],
     orders = (data.orders || []).filter((o) => o.status !== "cancelled"),
-    quotes = (data.quotes || []).filter((q) => q.status === "approved");
+    quotes = (data.quotes || []).filter((q) => q.status === "approved" && q.published && q.valid>=businessDay());
   if (compact)
     return (
       <details className="portal-account">
@@ -60,14 +60,14 @@ export function PortalHome({
           )}
         </p>
         <div className="actions">
-          <button className="btn" onClick={() => onGo("quotes")}>
+          <button className="btn" onClick={() => onGo("quotes","可确认")}>
             {T("查看报价", "View quotes")} ({quotes.length})
           </button>
-          <button className="btn" onClick={() => onGo("orders")}>
+          <button className="btn" onClick={() => onGo("orders","confirmed")}>
             {T("履约中订单", "Active orders")} (
             {orders.filter((o) => o.status === "confirmed").length})
           </button>
-          <button className="btn" onClick={() => onGo("orders")}>
+          <button className="btn" onClick={() => onGo("orders","completed")}>
             {T("已完成合作", "Completed")} (
             {orders.filter((o) => o.status === "completed").length})
           </button>
@@ -103,17 +103,17 @@ export function PortalHome({
           {c?.currency}
         </p>
         <div>
-          <button onClick={() => onGo("quotes")}>
+          <button onClick={() => onGo("quotes","可确认")}>
             <strong>{quotes.length}</strong>
             {T("可确认报价", "Open quotes")}
           </button>
-          <button onClick={() => onGo("orders")}>
+          <button onClick={() => onGo("orders","confirmed")}>
             <strong>
               {orders.filter((o) => o.status === "confirmed").length}
             </strong>
             {T("履约中订单", "Active orders")}
           </button>
-          <button onClick={() => onGo("orders")}>
+          <button onClick={() => onGo("orders","completed")}>
             <strong>
               {orders.filter((o) => o.status === "completed").length}
             </strong>
@@ -645,7 +645,7 @@ export function Overview({
   en = false,
 }: {
   data: Data;
-  onGo: (s: string) => void;
+  onGo: (s: string,filter?:string) => void;
   onOrder: (o: Row) => void;
   onTask: (n: Row) => void;
   en?: boolean;
@@ -667,10 +667,10 @@ export function Overview({
       return {
         key,
         total: rows.reduce((s, o) => s + o.total, 0),
-        paid: rows.reduce((s, o) => s + o.paid, 0),
+        paid: (data.receipts||[]).filter(r=>r.currency===currency && r.status==="verified" && r.receivedAt?.startsWith(key)).reduce((s,r)=>s+r.amount,0),
       };
     }),
-    max = Math.max(1, ...months.map((m) => m.total));
+    max = Math.max(1, ...months.map((m) => Math.max(m.total,m.paid)));
   return (
     <>
       <div className="overview-control">
@@ -750,7 +750,7 @@ export function Overview({
             "orders",
             T("生产 / 备货", "Production"),
             active.filter(
-              (o) => o.released && o.items.some((i: any) => i.produced < i.qty),
+              (o) => o.released && o.items.some((i: any) => i.produced+(i.reservedStock||0) < i.qty),
             ).length,
           ],
           [
@@ -770,7 +770,7 @@ export function Overview({
             ).length,
           ],
         ].map(([page, label, n], i) => (
-          <button key={i} onClick={() => onGo(String(page))}>
+          <button key={i} onClick={() => onGo(String(page),["new","pending","待释放","待生产","待签收","已签收待尾款"][i])}>
             <small>{label}</small>
             <strong>{n}</strong>
             <span>0{i + 1}</span>
@@ -785,7 +785,7 @@ export function Overview({
             </h2>
             <small>
               {T(
-                "近六个月订单；已收按该批订单统计",
+                "订单按确认月，核实收款按实际到账月",
                 "Last six months of orders",
               )}
             </small>
@@ -812,7 +812,7 @@ export function Overview({
           </div>
           <div className="chart-legend">
             <span>● {T("订单金额", "Orders")}</span>
-            <span>● {T("上述订单已收", "Received")}</span>
+            <span>● {T("当月实际到账", "Received")}</span>
           </div>
           <details className="chart-details">
             <summary>{T("查看每月金额明细", "View monthly amounts")}</summary>
@@ -829,7 +829,7 @@ export function Overview({
                   <tr>
                     <th scope="col">{T("月份", "Month")}</th>
                     <th scope="col">{T("订单金额", "Orders")}</th>
-                    <th scope="col">{T("上述订单已收", "Received")}</th>
+                    <th scope="col">{T("当月实际到账", "Received")}</th>
                   </tr>
                 </thead>
                 <tbody>

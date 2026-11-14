@@ -941,19 +941,19 @@ export function DataCenter({
         {[
           ["products", "商品与销售价格"],
           ["customers", "客户基础档案"],
-          ["orders", "销售订单台账"],
+          ["orders", "历史销售订单与明细"],
+          ...(canImportProducts?[["openingStock","期初库存"],["openingAR","期初应收"]]:[]),
         ].map(([key, title]) => (
           <section className="card" key={key}>
             <h3>{title}</h3>
             <div className="actions">
-              <a className="btn" href={"/api/v1/export/" + key}>
+              {!key.startsWith("opening") && <a className="btn" href={"/api/v1/export/" + key}>
                 导出 CSV
-              </a>
+              </a>}
               <a className="btn" href={"/api/v1/templates/" + key}>
                 字段模板
               </a>
-              {key !== "orders" &&
-                (key !== "products" || canImportProducts) && (
+              {(key === "customers" || canImportProducts) && (
                   <button className="btn" onClick={() => onImport(key)}>
                     导入预检
                   </button>
@@ -961,7 +961,7 @@ export function DataCenter({
             </div>
             {key === "orders" && (
               <p className="muted">
-                历史订单模板供映射核对；正式导入另行验收。
+                每行一个 SKU，同一外部订单编号合并明细。先导入客户与产品，再导入订单与期初应收。
               </p>
             )}
           </section>

@@ -1,11 +1,11 @@
+import {historicalTemplates,historicalRows,postHistory} from "./history";
 import { BadRequestException, ForbiddenException } from "@nestjs/common";
 import { z } from "zod";
 import { User, allow, digest } from "./auth";
 import { Store, transaction } from "./db";
 
 export const templates: Record<string, string> = {
-  orders:
-    "externalId,customerExternalId,currency,total,paid,confirmedAt,eta,balanceDue\r\nDEMO-SO,DEMO-C01,CNY,1000,300,2026-10-01,2026-10-20,2026-10-27",
+  ...historicalTemplates,
   products:
     "sku,name,en,category,moq,price,lead,spec,specEn,safe\r\nDEMO-NEW,演示产品,Demo Product,日用礼品,100,48,15,示例规格,Sample specification,100",
   customers:
@@ -72,11 +72,13 @@ const schemas = {
 };
 async function validate(
   db: Store,
-  kind: "products" | "customers",
+  kind: string,
   text: string,
   u: User,
 ) {
   const parsed = parseCsv(text);
+  if(Object.hasOwn(historicalTemplates,kind))return historicalRows(db,kind as keyof typeof historicalTemplates,parsed,u);
+  if(kind!=="products" && kind!=="customers")throw new BadRequestException("未知模板");
   if (parsed.length < 2) throw new BadRequestException("需要表头和数据行");
   const headers = parsed[0].map((v) => v.trim());
   if (new Set(headers).size !== headers.length)
@@ -141,12 +143,8 @@ async function validate(
   return result;
 }
 export async function previewImport(u: User, kind: string, content: string) {
-  if (kind !== "products" && kind !== "customers")
-    throw new BadRequestException("仅支持客户或产品模板");
-  allow(
-    u,
-    kind === "products" ? ["owner", "manager"] : ["owner", "manager", "sales"],
-  );
+  if(!Object.hasOwn(templates,kind))throw new BadRequestException("未知模板");
+  allow(u,Object.hasOwn(historicalTemplates,kind)?["owner"]:kind==="products"?["owner","manager"]:["owner","manager","sales"]);
   return transaction(async (db) => {
     const id = "IMPORT-" + digest(u.id + kind + content).slice(0, 24);
     const previous = await db.get("imports", id);
@@ -186,7 +184,10 @@ export async function commitImport(u: User, id: string) {
     const rows = await validate(db, job.kind, job.content, u);
     if (rows.some((r) => r.errors.length))
       throw new BadRequestException("预检结果已变化或仍有错误，请重新预检");
-    for (const row of rows) await db.put(job.kind, row.data!);
+    if(Object.hasOwn(historicalTemplates,job.kind)){
+      allow(u,["owner"]);
+      for(const data of new Map(rows.map(r=>[r.data!.id,r.data!])).values())await postHistory(db,job.kind,id,data,u);
+    }else for (const row of rows) await db.put(job.kind, row.data!);
     await db.put("imports", { ...job, rows, status: "committed" });
     await db.audit(u.id, "import-" + job.kind, id);
     return { id, count: rows.length, status: "committed" };
