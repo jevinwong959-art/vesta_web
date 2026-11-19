@@ -373,6 +373,45 @@ test("CSV preview errors, atomic commit and repeated import are safe", async () 
   await request("buyer", "imports/products/preview", { content }, 403);
 });
 
+test("box-priced imports retain units after editing and reject empty units", async () => {
+  const content =
+    "sku,name,en,category,moq,price,lead,unit\nTEST-BOX,虚构箱装产品,Demo box,Test,1,120,15,箱";
+  const preview = await request(
+    "owner",
+    "imports/products/preview",
+    { content },
+    201,
+  );
+  assert.deepEqual(preview.rows[0].errors, []);
+  await request("owner", `imports/${preview.id}/commit`, {}, 201);
+  const p = (await request("owner", "data/products")).find(
+    (p) => p.sku === "TEST-BOX",
+  );
+  assert.equal(p.unit, "箱");
+  const { unit, cost, ...edit } = p;
+  const saved = await act("manager", "product-save", {
+    ...edit,
+    name: "虚构箱装产品更新",
+  });
+  assert.equal(saved.unit, "箱");
+  assert.equal(saved.price, 120);
+  const invalid = await request(
+    "owner",
+    "imports/products/preview",
+    {
+      content: content
+        .replace("TEST-BOX", "TEST-EMPTY-UNIT")
+        .replace(",箱", ","),
+    },
+    201,
+  );
+  assert(invalid.rows[0].errors.some((e) => e.column === "unit"));
+  const old = (await request("owner", "data/products")).find(
+    (p) => p.sku === "TEST-IMPORT",
+  );
+  assert.equal(old.unit, "件");
+});
+
 test("private PDF attachments enforce customer scope and reject invalid files", async () => {
   const doc = await request(
     "sales",

@@ -1,7 +1,13 @@
 import FormModal from "./form-loader";
 import { Login } from "./login";
 import type { Form, Field } from "./form-types";
-import { PricingNote, displayCurrency, productPrice } from "./pricing";
+import {
+  PricingNote,
+  displayCurrency,
+  productPrice,
+  productUnit,
+  quantitySummary,
+} from "./pricing";
 import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -582,6 +588,11 @@ function Session({ end }: { end: () => void }) {
             ]
           : []),
         { key: "category", label: "分类 / Category", value: p?.category },
+        {
+          key: "unit",
+          label: "计价单位 / Pricing unit",
+          value: p?.unit || "件",
+        },
         { key: "moq", label: "MOQ", type: "number", value: p?.moq || 100 },
         {
           key: "price",
@@ -1179,8 +1190,11 @@ function Session({ end }: { end: () => void }) {
       numberCard("库存商品", stock, "单仓成品库存 SKU", "sku"),
       {
         label: "实物 / 预留",
-        hint: "单位：件",
-        value: sum("products", "stock") + " / " + sum("products", "reserved"),
+        hint: "按商品计价单位分别统计",
+        value:
+          quantitySummary(stock.map((p) => ({ ...p, qty: p.stock }))) +
+          " / " +
+          quantitySummary(stock.map((p) => ({ ...p, qty: p.reserved }))),
         onClick: () =>
           setSummaryDetail({
             page,
@@ -1188,9 +1202,9 @@ function Session({ end }: { end: () => void }) {
             heads: ["SKU", "实物", "预留", "可用"],
             cells: stock.map((r) => [
               r.sku,
-              r.stock,
-              r.reserved,
-              r.stock - r.reserved,
+              `${r.stock} ${productUnit(r)}`,
+              `${r.reserved} ${productUnit(r)}`,
+              `${r.stock - r.reserved} ${productUnit(r)}`,
             ]),
           }),
       },
@@ -1915,7 +1929,8 @@ function Session({ end }: { end: () => void }) {
                     <small className="sub">{displayCurrency(en)}</small>
                   </>,
                   <>
-                    {p.moq} 件<small className="sub">{p.lead} 天</small>
+                    {p.moq} {productUnit(p)}
+                    <small className="sub">{p.lead} 天</small>
                   </>,
                   <>
                     {p.stock - p.reserved}
@@ -2096,8 +2111,7 @@ function Session({ end }: { end: () => void }) {
                       <span>
                         {T("起订量", "MOQ")}{" "}
                         <strong>
-                          {p.moq}
-                          {T(" 件", " units")}
+                          {p.moq} {productUnit(p, en)}
                         </strong>
                       </span>
                       <span>
@@ -2116,7 +2130,7 @@ function Session({ end }: { end: () => void }) {
                               productPrice(p, displayCurrency(en))!,
                               displayCurrency(en),
                             )}{" "}
-                        <small>/ {T("件", "unit")}</small>
+                        <small>/ {productUnit(p, en)}</small>
                       </div>
                     )}
                     {user.role === "owner" && (
@@ -2144,8 +2158,8 @@ function Session({ end }: { end: () => void }) {
                             );
                             setNotice(
                               en
-                                ? `${p.en || p.name}: ${p.moq} units added to your request.`
-                                : `${p.name}：已加入 ${p.moq} 件，可在清单中调整数量。`,
+                                ? `${p.en || p.name}: ${p.moq} ${productUnit(p, en)} added to your request.`
+                                : `${p.name}：已加入 ${p.moq} ${productUnit(p)}，可在清单中调整数量。`,
                             );
                           },
                           true,
@@ -2166,9 +2180,14 @@ function Session({ end }: { end: () => void }) {
                   className="basket-count"
                   key={basket.reduce((s, i) => s + i.qty, 0)}
                 >
-                  {basket.reduce((s, i) => s + i.qty, 0)}
+                  {quantitySummary(
+                    basket.map((i) => ({
+                      ...rows("products").find((p) => p.id === i.product),
+                      qty: i.qty,
+                    })),
+                    en,
+                  )}
                 </strong>{" "}
-                {T("件", "units")}
               </span>
               <div className="basket-actions">
                 {basketUndo && (
@@ -3516,7 +3535,11 @@ function Session({ end }: { end: () => void }) {
                     T("规格", "Specifications"),
                     en ? aux.row.specEn || aux.row.spec : aux.row.spec,
                   ],
-                  [T("起订量（件）", "MOQ (units)"), aux.row.moq],
+                  [T("计价单位", "Pricing unit"), productUnit(aux.row, en)],
+                  [
+                    T("起订量", "MOQ"),
+                    `${aux.row.moq} ${productUnit(aux.row, en)}`,
+                  ],
                   [
                     displayCurrency(en),
                     productPrice(aux.row, displayCurrency(en)) === null
@@ -3528,15 +3551,17 @@ function Session({ end }: { end: () => void }) {
                   ],
                   [
                     T("可用库存", "Available"),
-                    aux.row.stock - aux.row.reserved,
+                    String(aux.row.stock - aux.row.reserved),
                   ],
                   [T("交期（天）", "Lead days"), aux.row.lead],
                   ...(!portal && user.role === "owner"
                     ? [
-                        ["成本 CNY", money(aux.row.cost)] as [
-                          string,
-                          React.ReactNode,
-                        ],
+                        [
+                          "成本 CNY",
+                          aux.row.cost == null
+                            ? T("待核价", "Not set")
+                            : money(aux.row.cost),
+                        ] as [string, React.ReactNode],
                       ]
                     : []),
                 ]}

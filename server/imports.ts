@@ -7,7 +7,7 @@ import { Store, transaction } from "./db";
 export const templates: Record<string, string> = {
   ...historicalTemplates,
   products:
-    "sku,name,en,category,moq,price,lead,spec,specEn,safe\r\nDEMO-NEW,演示产品,Demo Product,日用礼品,100,48,15,示例规格,Sample specification,100",
+    "sku,name,en,category,moq,price,lead,spec,specEn,safe,unit\r\nDEMO-NEW,演示产品,Demo Product,日用礼品,100,48,15,示例规格,Sample specification,100,件",
   customers:
     "externalId,name,en,country,contact,email,currency,address\r\nDEMO-C01,演示客户,Demo Buyer,Singapore,Alex,buyer@example.test,USD,Demo address",
 };
@@ -51,6 +51,7 @@ const schemas = {
     name: word,
     en: word,
     category: word,
+    unit: z.string().trim().min(1).max(20).default("件"),
     spec: z.string().max(500).optional(),
     specEn: z.string().max(500).optional(),
     safe: z.coerce.number().int().nonnegative().optional(),
@@ -133,7 +134,7 @@ async function validate(db: Store, kind: string, text: string, u: User) {
             ...validation.data,
             id,
             ...(kind === "products"
-              ? { stock: 0, reserved: 0, cost: null, unit: "件" }
+              ? { stock: 0, reserved: 0, cost: null }
               : {
                   owner: u.id,
                   lastFollow: new Date().toISOString(),

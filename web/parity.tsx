@@ -1,4 +1,4 @@
-import { PricingNote } from "./pricing";
+import { PricingNote, productUnit } from "./pricing";
 import { businessDay } from "./clock";
 import React, { useState, useEffect, useRef } from "react";
 import { X, Plus, Search } from "lucide-react";
@@ -288,7 +288,7 @@ export function BusinessDetail({
           T("单价", "Unit price"),
           T("金额", "Amount"),
           ...(!portal && role === "owner"
-            ? [T("参考成本 / 件", "Cost / unit")]
+            ? [T("参考单位成本", "Cost / unit")]
             : []),
         ]}
         rows={items.map((i: any) => [
@@ -298,7 +298,7 @@ export function BusinessDetail({
               {i.sku} · {en ? i.specEn || i.spec : i.spec || "—"}
             </small>
           </>,
-          i.qty,
+          `${i.qty} ${productUnit(i, en)}`,
           fmt(i.price, o.currency),
           fmt(i.price * i.qty, o.currency),
           ...(!portal && role === "owner"

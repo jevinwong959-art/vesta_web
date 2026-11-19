@@ -381,6 +381,7 @@ export async function action(
             name: text,
             en: text,
             category: text,
+            unit: z.string().trim().min(1).max(20).optional(),
             spec: z.string().max(500).optional(),
             specEn: z.string().max(500).optional(),
             safe: z.coerce.number().int().nonnegative().optional(),
@@ -419,7 +420,7 @@ export async function action(
               : (old?.cost ?? null),
           stock: old?.stock || 0,
           reserved: old?.reserved || 0,
-          unit: "件",
+          unit: v.unit ?? old?.unit ?? "件",
           costHistory:
             v.cost !== undefined && v.cost !== old?.cost
               ? [
