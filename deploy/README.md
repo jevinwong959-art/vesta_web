@@ -21,7 +21,7 @@
 
 ## 域名与 HTTPS
 
-上线前核对 DNS 现有记录，将 `www` 的 A 记录指向目标公网 IP；不要直接覆盖其他记录。为 `www.vestaww.shop` 申请受信任证书，证书路径对应 `nginx.conf`。确认 80/443 可达后完成签发与自动续期检查，再安装站点配置并启动 Nginx。模板不覆盖根域名或其他子域名。
+上线前核对 DNS 现有记录，将 `www` 的 A 记录指向目标公网 IP；不要直接覆盖其他记录。域名解析已就绪且用户确认公网入口和 Let's Encrypt 条款后，在服务器执行 `bash deploy/enable-https.sh`：先开放仅用于 ACME 的 HTTP 站点，再签发证书并切换 HTTPS 代理，设置续期计时器和 Nginx 重载钩子。模板不覆盖根域名或其他子域名。已配置站点时脚本拒绝覆盖，需要检查当前状态后继续。
 
 Nginx 必须覆盖 `X-Forwarded-For`，不能使用拼接客户端输入的代理链；应用只信任回环代理。关闭站点访问日志避免验证链接进入 URL 日志，业务审计仍保留。网页底部显示已核实的 ICP 备案号并链接工信部。
 
@@ -32,3 +32,12 @@ Nginx 必须覆盖 `X-Forwarded-For`，不能使用拼接客户端输入的代�
 - 备份：运营模式每日生成私有备份并保留 30 天；另保管加密传输的异机副本。需要手动执行时，用 systemd 临时任务以 vesta 身份、同一环境和工作目录运行 `node scripts/operations.mjs backup`，避免 root 创建应用无法清理的文件。
 - 更新前备份。保留前一版本目录，切换链接后重启并验收；涉及数据库迁移时，不假定只回退代码即可恢复，先在独立空库验证备份恢复。
 - 验收公网 HTTPS、匿名越权拒绝、登录 Cookie、来源校验、PDF/附件、邮件收件及备份恢复后，移除此轮临时 SSH 公钥。临时公钥自身设置 24 小时到期，不等于部署已验收。
+
+## 部署验收工具
+
+- `node deploy/check-application.mjs` 用初始化私有配置验证登录、安全 Cookie、匿名访问、来源校验与注销失效，且不输出凭据。设置 `CHECK_ORIGIN=https://www.vestaww.shop` 可验证真实 HTTPS；本机通过 `ADMIN_CONFIG` 指定临时管理员配置文件。验收结束即移除初始化密码文件，不长期保留它来运行此检查。
+- `node --env-file=/etc/vesta/runtime.env deploy/send-test-mail.mjs --send-test` 只在用户明确授权发送时使用，经真实应用队列发送到初始化管理员邮箱，同一部署标题去重。SMTP 接受与收件箱实际到达分别记录。
+- `node deploy/check-backup.mjs` 以 root 在版本目录执行：应用账号制作备份，在新建的隔离库恢复并逐项比对用户、记录与附件，核对不恢复会话，然后清理本次隔离库。输出备份文件名供安全复制到异机。运营库不会被恢复覆盖。
+- `certbot renew --cert-name www.vestaww.shop --dry-run --no-random-sleep-on-renew --run-deploy-hooks` 验证自动续期和重载链路。
+
+2026-11-19 已启用的地址仅为 `https://www.vestaww.shop/`。服务器本地每日备份和30天保留已启用，已保存一次校验一致的本机副本；持续异机备份尚未自动化。服务器套餐到期为2026-12-19，需由持有者续费。
