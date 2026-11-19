@@ -1,0 +1,28 @@
+[Unit]
+Description=Vesta application
+After=network-online.target postgresql.service
+Wants=network-online.target
+Requires=postgresql.service
+
+[Service]
+Type=simple
+User=vesta
+Group=vesta
+WorkingDirectory=/opt/vesta/current
+EnvironmentFile=/etc/vesta/runtime.env
+Environment=HOME=/var/lib/vesta
+ExecStart=/usr/local/bin/node dist/server/main.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=45
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/vesta
+MemoryHigh=1536M
+MemoryMax=2G
+
+[Install]
+WantedBy=multi-user.target

@@ -3454,3 +3454,19 @@
     }
   }
 }
+@media screen {
+  .site-registration {
+    padding: 14px 20px;
+    text-align: center;
+    font-size: 12px;
+    background: #eef1f6;
+  }
+  .site-registration a {
+    color: #526079;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+}
+@media print {
+  .site-registration { display: none; }
+}

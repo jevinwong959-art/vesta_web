@@ -871,6 +871,10 @@ async function main() {
     logger: ["error", "warn", "log"],
     bodyParser: false,
   });
+  // Only the same-host reverse proxy may supply the client address. Its config
+  // must replace X-Forwarded-For rather than append untrusted incoming values.
+  if (process.env.TRUST_LOOPBACK_PROXY === "true")
+    app.getHttpAdapter().getInstance().set("trust proxy", "loopback");
   app.use(
     helmet({
       contentSecurityPolicy: {

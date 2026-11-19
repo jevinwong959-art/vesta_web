@@ -1,5 +1,4 @@
 import "dotenv/config";
-import EmbeddedPostgres from "embedded-postgres";
 import pg from "pg";
 import { existsSync, mkdirSync } from "node:fs";
 import { resolve } from "node:path";
@@ -58,6 +57,8 @@ export async function startDatabase() {
     process.env.LOCAL_DATABASE_DIR || ".local/postgres",
   );
   mkdirSync(databaseDir, { recursive: true });
+  // Production uses the system PostgreSQL service and installs runtime deps only.
+  const { default: EmbeddedPostgres } = await import("embedded-postgres");
   const cluster = new EmbeddedPostgres({
     databaseDir,
     user: decodeURIComponent(parsed.username),
