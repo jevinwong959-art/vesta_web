@@ -1,8 +1,12 @@
 param(
     [Parameter(Mandatory = $true)][string]$Email,
-    [string]$OutputDirectory = (Join-Path $PSScriptRoot '..\.local\deploy-560')
+    [string]$OutputDirectory
 )
 $ErrorActionPreference = 'Stop'
+if ([string]::IsNullOrWhiteSpace($OutputDirectory)) {
+    $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
+    $OutputDirectory = Join-Path $scriptDirectory '..\.local\deploy-560'
+}
 if ($Email -notmatch '^[0-9]+@qq\.com$') { throw 'Use the selected QQ mailbox address.' }
 $privateDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $privateDirectory -Force | Out-Null
