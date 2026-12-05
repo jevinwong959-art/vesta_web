@@ -187,6 +187,12 @@ export function businessExport(kind: string, rows: any[]) {
       ["已发布", (r) => (r.published ? "是" : "否")],
     ],
   };
+  for(const [table,keys] of Object.entries({
+    bills:["id","company","invoice","issued","due","currency","amount","paid"],
+    remittances:["id","company","reference","date","currency","amount","allocations","unallocated"],
+    freights:["id","forwarder","workNo","handler","carrier","blNo","origin","destination","etd","eta","container","approvedBy","currency","amount","paid"],
+    freightPayments:["id","reference","date","currency","amount","allocations"]
+  })) schemas[table]=keys.map(key=>[key,r=>Array.isArray(r[key])?r[key].map((a:any)=>a.id+"="+a.amount).join(" / "):r[key]]);
   const cols = schemas[kind];
   if (kind === "products" && rows.some((r) => r.cost !== undefined))
     cols.push(["成本CNY", (r) => r.cost]);

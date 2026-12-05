@@ -1864,3 +1864,20 @@ test("last available stock is reserved once and invalid split verification rolls
     "pending",
   );
 });
+test("supplier allocation, freight approval, private documents and concurrent balances",async()=>{
+  const bill=async(invoice)=>act("owner","bill-create",{company:"Demo Vendor",invoice,issued:"2026-01-01",due:"2026-02-01",amount:100,currency:"USD"});
+  const a=await bill("TEST-A"), b=await bill("TEST-B");
+  const transfer={reference:"TWO-BILLS",date:"2026-01-03",amount:120,currency:"USD",company:"Demo Vendor",allocations:[{id:a.id,amount:100},{id:b.id,amount:20}]};
+  const first=await act("owner","remittance-create",transfer);
+  assert.equal((await act("owner","remittance-create",transfer)).id,first.id);
+  await request("sales","data/bills",undefined,403);
+  await act("owner","trade-grant",{id:users.sales.id,finance:false,freight:true});
+  const f=await act("owner","freight-save",{forwarder:"Demo Shipping",workNo:"TEST-WORK",handler:users.owner.id,etd:"2026-01-01",eta:"2026-01-10",amount:90,currency:"USD"});
+  assert.equal((await request("sales","data/freights")).length,0);
+  await act("sales","trade-file",{id:f.id,kind:"freights",name:"test.pdf",content:await validPdf()},403);
+  const pay=(reference,amount,expected)=>act("owner","freight-pay",{id:f.id,currency:"USD",date:"2026-01-02",reference,amount},expected);
+  await pay("FIRST",30,400);await act("owner","freight-approve",{id:f.id});await pay("FIRST",30);
+  const race=await Promise.allSettled([pay("LAST-A",60),pay("LAST-B",60)]);assert.equal(race.filter(x=>x.status==="fulfilled").length,1);
+  assert.equal((await request("owner","data/freights")).find(r=>r.id===f.id).paid,90);
+  await act("owner","trade-grant",{id:users.sales.id,finance:false,freight:false});
+});

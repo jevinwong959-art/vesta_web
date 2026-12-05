@@ -10,6 +10,7 @@ import { notifyCompany, enqueueMail } from "./mail";
 import { User, allow } from "./auth";
 import { businessDay, businessNow } from "./clock";
 import { calculateQuoteLine, blankQuoteLine, quoteDefaults, type QuoteSettings } from "./container-pricing";
+import { financeAction, financeRows, financialKinds, rights } from "./trade-finance";
 import { cataloguePricing } from "./pricing";
 import { latestRate, stale, refreshRates, chinaDay } from "./fx";
 
@@ -131,7 +132,10 @@ export function sanitize(value: any, u: User): any {
   }
   return result;
 }
-export async function listData(u: User, kind: string) {
+export async function listData(u: User, kind: string): Promise<RecordData[]> {
+  if(kind==="tradeAccess") return read(async db=>[{id:u.id,...await rights(db,u)}]);
+  if(kind==="tradeGrants"){allow(u,["owner"]);return read(db=>db.all(kind))}
+  if(financialKinds.includes(kind))return read(db=>financeRows(db,u,kind));
   const supported = [
     "customers",
     "products",
@@ -291,6 +295,8 @@ export async function action(
   const result = await transaction(async (db) => {
     let out: RecordData;
     switch (actionName) {
+      case "trade-grant":case "bill-create":case "remittance-create":case "freight-save":case "freight-pay":case "freight-approve":case "trade-file":
+        out=await financeAction(db,u,actionName,b);break;
       case "staff-team": {
         allow(u, ["owner"]);
         const v = z.object({ id: text, team: text }).parse(b);

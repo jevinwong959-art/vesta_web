@@ -164,7 +164,9 @@ const portalTitles: Record<string, [string, string]> = {
   profile: ["公司资料", "Company profile"],
 };
 import { Pricing, Identifiers } from "./trade-forms";
+import {Finance,Grants} from "./trade-finance";
 const navigation = [
+  ["finance","应付与海运费","Payables & freight", Wallet],
   ["dashboard", "经营总览", "Overview", LayoutDashboard],
   ["customers", "客户与跟进", "Customers", Users],
   ["products", "产品与价格", "Products", Package],
@@ -332,6 +334,12 @@ function Session({ end }: { end: () => void }) {
         next.customerDirectory = await api("customer-directory");
       if (["owner", "manager", "sales"].includes(user.role))
         next.salesDirectory = await api("sales-directory");
+      if (!portal) {
+        const [access]=await api("data/tradeAccess");next.tradeAccess=[access];
+        next.tradeStaff=await api("trade/staff");
+        if(user.role==="owner")next.tradeGrants=await api("data/tradeGrants");
+        await Promise.all((access.finance?["bills","remittances","freights","freightPayments"]:access.freight?["freights","freightPayments"]:[]).map(async kind=>{next[kind]=await api("data/"+kind)}));
+      }
       if (current()) {
         setOperating(health.mode === "operations");
         setReferenceDate(health.referenceDate);
@@ -1026,7 +1034,7 @@ function Session({ end }: { end: () => void }) {
   const allowed = (id: string) =>
     portal
       ? ["products", "quotes", "orders", "profile"].includes(id)
-      : id === "audits"
+      : id==="finance"?!!(data.tradeAccess?.[0]?.finance||data.tradeAccess?.[0]?.freight): id === "audits"
         ? user?.role === "owner"
         : id === "mails"
           ? ["owner", "manager"].includes(user?.role || "")
@@ -1792,7 +1800,7 @@ function Session({ end }: { end: () => void }) {
             page !== "customers" &&
             page !== "settings" &&
             !(portal && page === "products") &&
-            !["data", "profile", "notifications", "receipts"].includes(
+            !["finance","data", "profile", "notifications", "receipts"].includes(
               page,
             ) && (
               <div
@@ -2323,6 +2331,8 @@ function Session({ end }: { end: () => void }) {
               )}
             </section>
           )}
+          {page==="finance"&&!portal&&<Finance data={data} run={run} user={user}/>}
+          {page==="settings"&&user.role==="owner"&&<Grants data={data} run={run}/>}
           {page === "quotes" && user.role==="owner" && <Pricing quotes={rows("quotes")} run={run}/>}
           {page === "orders" && !portal && <Identifiers orders={rows("orders")} run={run}/>}
           {page === "quotes" && (

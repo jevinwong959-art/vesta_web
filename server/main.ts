@@ -341,6 +341,13 @@ class Api {
   @Get("search") async search(@Query("q") q: string, @Req() req: Request) {
     return searchView(await authenticate(req.cookies.vesta_session), q || "");
   }
+  @Get("trade/:kind/:id/file") async tradeDownload(@Param("kind") kind:string,@Param("id") id:string,@Req() req:Request,@Res() res:Response){
+    const u=await authenticate(req.cookies.vesta_session);
+    const {privateFile,financialKinds}=await import("./trade-finance");
+    if(!financialKinds.includes(kind)) throw new ForbiddenException();
+    const file=await read(db=>privateFile(db,u,kind,id));
+    res.setHeader("Cache-Control","no-store");res.attachment("attachment.pdf").send(Buffer.from(file.content,"base64"));
+  }
   @Get("quotes/:id/pricing/:product") async internalPricing(@Param("id") id:string,@Param("product") product:string,@Req() req:Request,@Res() res:Response){
     const u=await authenticate(req.cookies.vesta_session); allow(u,["owner"]);
     const q=(await listData(u,"quotes")).find(r=>r.id===id);
@@ -515,6 +522,11 @@ class Api {
     return read(async (db) =>
       (await db.all("customers")).map((c) => ({ id: c.id, name: c.name })),
     );
+  }
+  @Get("trade/staff") async tradeStaff(@Req() req:Request){
+    const u=await authenticate(req.cookies.vesta_session);
+    const {rights}=await import("./trade-finance");const access=await read(db=>rights(db,u));
+    return (await pool.query("SELECT id,name FROM users WHERE active AND role<>'customer' AND ($1 OR team=$2 OR id=$3) ORDER BY name",[access.finance||u.role==="owner",u.team,u.id])).rows;
   }
   @Get("sales-directory") async salesDirectory(@Req() req: Request) {
     const u = await authenticate(req.cookies.vesta_session);
@@ -827,7 +839,7 @@ class Api {
   ) {
     const u = await authenticate(req.cookies.vesta_session);
     allow(u, ["owner", "manager", "sales"]);
-    if (!["customers", "products", "orders", "quotes"].includes(kind))
+    if (!["customers", "products", "orders", "quotes","freights","bills","remittances","freightPayments"].includes(kind))
       throw new BadRequestException();
     const rows = await listData(u, kind);
     const csv = businessExport(kind, rows);
