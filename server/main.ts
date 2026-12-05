@@ -341,20 +341,61 @@ class Api {
   @Get("search") async search(@Query("q") q: string, @Req() req: Request) {
     return searchView(await authenticate(req.cookies.vesta_session), q || "");
   }
-  @Get("trade/:kind/:id/file") async tradeDownload(@Param("kind") kind:string,@Param("id") id:string,@Req() req:Request,@Res() res:Response){
-    const u=await authenticate(req.cookies.vesta_session);
-    const {privateFile,financialKinds}=await import("./trade-finance");
-    if(!financialKinds.includes(kind)) throw new ForbiddenException();
-    const file=await read(db=>privateFile(db,u,kind,id));
-    res.setHeader("Cache-Control","no-store");res.attachment("attachment.pdf").send(Buffer.from(file.content,"base64"));
+  @Get("trade/:kind/:id/file") async tradeDownload(
+    @Param("kind") kind: string,
+    @Param("id") id: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const u = await authenticate(req.cookies.vesta_session);
+    const { privateFile, financialKinds } = await import("./trade-finance");
+    if (kind === "tasks") {
+      const { taskFile } = await import("./tasks");
+      const file = await read((db) => taskFile(db, u, id));
+      res.setHeader("Cache-Control", "no-store");
+      res.attachment("task.pdf").send(Buffer.from(file.content, "base64"));
+      return;
+    }
+    if (!financialKinds.includes(kind)) throw new ForbiddenException();
+    const file = await read((db) => privateFile(db, u, kind, id));
+    res.setHeader("Cache-Control", "no-store");
+    res.attachment("attachment.pdf").send(Buffer.from(file.content, "base64"));
   }
-  @Get("quotes/:id/pricing/:product") async internalPricing(@Param("id") id:string,@Param("product") product:string,@Req() req:Request,@Res() res:Response){
-    const u=await authenticate(req.cookies.vesta_session); allow(u,["owner"]);
-    const q=(await listData(u,"quotes")).find(r=>r.id===id);
-    const saved=q?.containerPricing?.[product];
-    if(!saved?.price || !q) throw new BadRequestException("未保存此行核价");
-    const { exportQuoteExcel }=await import("./container-excel");
-    res.attachment("Internal-Pricing.xlsx").send(await exportQuoteExcel({reference:q.id,customer:q.customerSnapshot.name,validThrough:q.valid,terms:q.terms},saved.settings,saved.margin,[saved]));
+  @Get("quotes/:id/pricing/:product") async internalPricing(
+    @Param("id") id: string,
+    @Param("product") product: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const u = await authenticate(req.cookies.vesta_session);
+    allow(u, ["owner"]);
+    const q = (await listData(u, "quotes")).find((r) => r.id === id);
+    if (
+      product === "workbook" &&
+      q &&
+      Object.keys(q.containerPricing || {}).length
+    ) {
+      const { quoteCostWorkbook } = await import("./container-excel");
+      return res
+        .attachment("Internal-Quotation.xlsx")
+        .send(await quoteCostWorkbook(q));
+    }
+    const saved = q?.containerPricing?.[product];
+    if (!saved?.price || !q) throw new BadRequestException("未保存此行核价");
+    const { exportQuoteExcel } = await import("./container-excel");
+    res.attachment("Internal-Pricing.xlsx").send(
+      await exportQuoteExcel(
+        {
+          reference: q.id,
+          customer: q.customerSnapshot.name,
+          validThrough: q.valid,
+          terms: q.terms,
+        },
+        saved.settings,
+        saved.margin,
+        [saved],
+      ),
+    );
   }
   @Get("quotes/:id/items.csv") async quoteItems(
     @Param("id") id: string,
@@ -523,15 +564,45 @@ class Api {
       (await db.all("customers")).map((c) => ({ id: c.id, name: c.name })),
     );
   }
-  @Get("sales-report.xlsx") async report(@Query("sales") sales:string,@Req() req:Request,@Res() res:Response){
-    const u=await authenticate(req.cookies.vesta_session);const {salesWorkbook}=await import("./commissions");
-    const bytes=await transaction(db=>salesWorkbook(db,u,(sales||"").split(",").filter(Boolean)));
+  @Get("sales-report.xlsx") async report(
+    @Query("sales") sales: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    const u = await authenticate(req.cookies.vesta_session);
+    const { salesWorkbook } = await import("./commissions");
+    const bytes = await transaction((db) =>
+      salesWorkbook(db, u, (sales || "").split(",").filter(Boolean)),
+    );
     res.attachment("Sales-Report.xlsx").send(bytes);
   }
-  @Get("trade/staff") async tradeStaff(@Req() req:Request){
-    const u=await authenticate(req.cookies.vesta_session);
-    const {rights}=await import("./trade-finance");const access=await read(db=>rights(db,u));
-    return (await pool.query("SELECT id,name FROM users WHERE active AND role<>'customer' AND ($1 OR team=$2 OR id=$3) ORDER BY name",[access.finance||u.role==="owner",u.team,u.id])).rows;
+  @Get("trade/workspace") async tradeWorkspace(@Req() req: Request) {
+    const u = await authenticate(req.cookies.vesta_session);
+    const { rights, financeRows } = await import("./trade-finance");
+    const { tasks } = await import("./tasks"),
+      { commissionRows, commissionRates } = await import("./commissions");
+    return read(async (db) => {
+      const access = await rights(db, u);
+      const staff = await db.client.query(
+        "SELECT id,name FROM users WHERE active AND role<>'customer' AND ($1 OR team=$2 OR id=$3) ORDER BY name",
+        [access.finance || u.role === "owner", u.team, u.id],
+      );
+      const data: Record<string, unknown[]> = {
+        tradeAccess: [access],
+        tradeStaff: staff.rows,
+        tasks: await tasks(db, u),
+        commissionSummary: await commissionRows(db, u),
+        commissionRates: [await commissionRates(db)],
+      };
+      if (u.role === "owner") data.tradeGrants = await db.all("tradeGrants");
+      for (const kind of access.finance
+        ? ["bills", "remittances", "freights", "freightPayments"]
+        : access.freight
+          ? ["freights", "freightPayments"]
+          : [])
+        data[kind] = await financeRows(db, u, kind);
+      return data;
+    });
   }
   @Get("sales-directory") async salesDirectory(@Req() req: Request) {
     const u = await authenticate(req.cookies.vesta_session);
@@ -844,10 +915,45 @@ class Api {
   ) {
     const u = await authenticate(req.cookies.vesta_session);
     allow(u, ["owner", "manager", "sales"]);
-    if (!["customers", "products", "orders", "quotes","freights","bills","remittances","freightPayments"].includes(kind))
+    if (
+      ![
+        "customers",
+        "products",
+        "orders",
+        "quotes",
+        "freights",
+        "bills",
+        "remittances",
+        "freightPayments",
+      ].includes(kind)
+    )
       throw new BadRequestException();
     const rows = await listData(u, kind);
-    const csv = businessExport(kind, rows);
+    const q = typeof req.query.q === "string" ? req.query.q.toLowerCase() : "";
+    const status = typeof req.query.status === "string" ? req.query.status : "";
+    const financial = [
+      "freights",
+      "bills",
+      "remittances",
+      "freightPayments",
+    ].includes(kind);
+    const selected = financial
+      ? rows.filter((r) => {
+          const paidState =
+            r.paid === undefined
+              ? ""
+              : r.paid >= r.amount
+                ? "已付"
+                : r.paid
+                  ? "部分付款"
+                  : "未付";
+          return (
+            (!status || paidState === status) &&
+            JSON.stringify(r).toLowerCase().includes(q)
+          );
+        })
+      : rows;
+    const csv = businessExport(kind, selected);
     await transaction((db) => db.audit(u.id, "export", kind));
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="${kind}.csv"`);

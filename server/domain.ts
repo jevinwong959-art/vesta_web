@@ -9,9 +9,24 @@ import { RecordData, Store, read, transaction, uid } from "./db";
 import { notifyCompany, enqueueMail } from "./mail";
 import { User, allow } from "./auth";
 import { businessDay, businessNow } from "./clock";
-import { calculateQuoteLine, blankQuoteLine, quoteDefaults, type QuoteSettings } from "./container-pricing";
-import { commissionAction,commissionRows,commissionRates } from "./commissions";
-import { financeAction, financeRows, financialKinds, rights } from "./trade-finance";
+import {
+  calculateQuoteLine,
+  blankQuoteLine,
+  quoteDefaults,
+  type QuoteSettings,
+} from "./container-pricing";
+import { tasks, taskAction } from "./tasks";
+import {
+  commissionAction,
+  commissionRows,
+  commissionRates,
+} from "./commissions";
+import {
+  financeAction,
+  financeRows,
+  financialKinds,
+  rights,
+} from "./trade-finance";
 import { cataloguePricing } from "./pricing";
 import { latestRate, stale, refreshRates, chinaDay } from "./fx";
 
@@ -108,9 +123,14 @@ export function sanitize(value: any, u: User): any {
   for (const [k, v] of Object.entries(value)) {
     if (["password", "content", "token"].includes(k)) continue;
     if (
-      ["cost", "margin", "costSnapshot", "costHistory", "costReason", "containerPricing"].includes(
-        k,
-      ) &&
+      [
+        "cost",
+        "margin",
+        "costSnapshot",
+        "costHistory",
+        "costReason",
+        "containerPricing",
+      ].includes(k) &&
       u.role !== "owner"
     )
       continue;
@@ -134,11 +154,22 @@ export function sanitize(value: any, u: User): any {
   return result;
 }
 export async function listData(u: User, kind: string): Promise<RecordData[]> {
-  if(kind==="commissionSummary")return read(db=>commissionRows(db,u));
-  if(kind==="commissionRates"){allow(u,salesRoles);return read(async db=>[{id:"current",...await commissionRates(db)}])}
-  if(kind==="tradeAccess") return read(async db=>[{id:u.id,...await rights(db,u)}]);
-  if(kind==="tradeGrants"){allow(u,["owner"]);return read(db=>db.all(kind))}
-  if(financialKinds.includes(kind))return read(db=>financeRows(db,u,kind));
+  if (kind === "tasks") return read((db) => tasks(db, u));
+  if (kind === "commissionSummary") return read((db) => commissionRows(db, u));
+  if (kind === "commissionRates") {
+    allow(u, salesRoles);
+    return read(async (db) => [
+      { id: "current", ...(await commissionRates(db)) },
+    ]);
+  }
+  if (kind === "tradeAccess")
+    return read(async (db) => [{ id: u.id, ...(await rights(db, u)) }]);
+  if (kind === "tradeGrants") {
+    allow(u, ["owner"]);
+    return read((db) => db.all(kind));
+  }
+  if (financialKinds.includes(kind))
+    return read((db) => financeRows(db, u, kind));
   const supported = [
     "customers",
     "products",
@@ -298,10 +329,25 @@ export async function action(
   const result = await transaction(async (db) => {
     let out: RecordData;
     switch (actionName) {
-      case "commission-rates":case "commission-classify":case "commission-pay":
-        out=await commissionAction(db,u,actionName,b);break;
-      case "trade-grant":case "bill-create":case "remittance-create":case "freight-save":case "freight-pay":case "freight-approve":case "trade-file":
-        out=await financeAction(db,u,actionName,b);break;
+      case "task-save":
+      case "task-file":
+      case "task-status":
+        out = await taskAction(db, u, actionName, b);
+        break;
+      case "commission-rates":
+      case "commission-classify":
+      case "commission-pay":
+        out = await commissionAction(db, u, actionName, b);
+        break;
+      case "trade-grant":
+      case "bill-create":
+      case "remittance-create":
+      case "freight-save":
+      case "freight-pay":
+      case "freight-approve":
+      case "trade-file":
+        out = await financeAction(db, u, actionName, b);
+        break;
       case "staff-team": {
         allow(u, ["owner"]);
         const v = z.object({ id: text, team: text }).parse(b);
@@ -569,33 +615,79 @@ export async function action(
       }
       case "order-identifiers": {
         allow(u, salesRoles);
-        const order = await scoped(db,u,"orders",text.parse(b.id));
-        out = await db.put("orders",{...order, piNumber: order.piNumber || "PI-"+order.id, poNumber:z.string().trim().max(100).parse(b.poNumber),invoiceNumber:z.string().trim().max(100).parse(b.invoiceNumber)});
+        const order = await scoped(db, u, "orders", text.parse(b.id));
+        out = await db.put("orders", {
+          ...order,
+          piNumber: order.piNumber || "PI-" + order.id,
+          poNumber: z.string().trim().max(100).parse(b.poNumber),
+          invoiceNumber: z.string().trim().max(100).parse(b.invoiceNumber),
+        });
         break;
       }
       case "container-apply": {
-        allow(u,["owner"]);
-        const q=await required(db,"quotes",text.parse(b.id));
-        if(q.status!=="draft") fail("请选择可编辑的报价草稿");
-        const item=q.items.find((i:any)=>i.product===b.product);
-        if(!item) fail("报价行不存在");
-        const settings=Object.fromEntries(Object.keys(quoteDefaults).map(k=>[k,z.string().max(32).parse(b.settings?.[k])])) as QuoteSettings;
-        const input=Object.fromEntries(Object.keys(blankQuoteLine).map(k=>[k,z.string().max(500).parse(b.line?.[k])])) as typeof blankQuoteLine;
-        const line={...input,product:item.name,code:item.sku,specs:item.spec,id:0};
-        z.enum(["USD","CNY"]).parse(line.currency);
-        const margin=z.string().max(32).parse(b.margin);
-        const price=calculateQuoteLine(line,settings,margin);
-        if(!price) throw new BadRequestException("请核对箱规、箱数、费用及利润");
-        const isBox=/^(箱|盒|box|cartons?|boxes|ctn)$/i.test(item.unit);
-        const packing=isBox?1:Number(line.packing);
-        if(!packing || Number(line.quantity)*packing!==item.qty) fail("箱数乘计价单位数须等于本行数量");
-        const usdRate=q.currency==="USD"?1:z.number().positive().finite().parse(b.usdRate);
-        const unitPrice=money(new Decimal(price.customerUnit).times(usdRate).div(packing));
+        allow(u, ["owner"]);
+        const q = await required(db, "quotes", text.parse(b.id));
+        if (q.status !== "draft") fail("请选择可编辑的报价草稿");
+        const item = q.items.find((i: any) => i.product === b.product);
+        if (!item) fail("报价行不存在");
+        const settings = Object.fromEntries(
+          Object.keys(quoteDefaults).map((k) => [
+            k,
+            z.string().max(32).parse(b.settings?.[k]),
+          ]),
+        ) as QuoteSettings;
+        const input = Object.fromEntries(
+          Object.keys(blankQuoteLine).map((k) => [
+            k,
+            z.string().max(500).parse(b.line?.[k]),
+          ]),
+        ) as typeof blankQuoteLine;
+        const line = {
+          ...input,
+          product: item.name,
+          code: item.sku,
+          specs: item.spec,
+          id: 0,
+        };
+        z.enum(["USD", "CNY"]).parse(line.currency);
+        const margin = z.string().max(32).parse(b.margin);
+        const price = calculateQuoteLine(line, settings, margin);
+        if (!price)
+          throw new BadRequestException("请核对箱规、箱数、费用及利润");
+        const isBox = /^(箱|盒|box|cartons?|boxes|ctn)$/i.test(item.unit);
+        const packing = isBox ? 1 : Number(line.packing);
+        if (!packing || Number(line.quantity) * packing !== item.qty)
+          fail("箱数乘计价单位数须等于本行数量");
+        const usdRate =
+          q.currency === "USD"
+            ? 1
+            : z.number().positive().finite().parse(b.usdRate);
+        const unitPrice = money(
+          new Decimal(price.customerUnit).times(usdRate).div(packing),
+        );
         amount.parse(unitPrice);
-        const items=q.items.map((i:any)=>i.product===item.product?{...i,price:unitPrice}:i);
-        const total=money(items.reduce((sum:Decimal,i:any)=>sum.plus(new Decimal(i.price).times(i.qty)),new Decimal(q.freight||0).plus(q.fees||0).minus(q.discount||0)));
-        if(total<=0||total>1e10) fail("核价后的报价金额无效");
-        out=await db.put("quotes",{...q,items,total,containerPricing:{...q.containerPricing,[item.product]:{settings,line,margin,price,usdRate}}});
+        const items = q.items.map((i: any) =>
+          i.product === item.product ? { ...i, price: unitPrice } : i,
+        );
+        const total = money(
+          items.reduce(
+            (sum: Decimal, i: any) =>
+              sum.plus(new Decimal(i.price).times(i.qty)),
+            new Decimal(q.freight || 0)
+              .plus(q.fees || 0)
+              .minus(q.discount || 0),
+          ),
+        );
+        if (total <= 0 || total > 1e10) fail("核价后的报价金额无效");
+        out = await db.put("quotes", {
+          ...q,
+          items,
+          total,
+          containerPricing: {
+            ...q.containerPricing,
+            [item.product]: { settings, line, margin, price, usdRate },
+          },
+        });
         break;
       }
       case "quote-save": {
@@ -666,7 +758,12 @@ export async function action(
                 })))
         )
           fail("汇率日期无效，请选择可用版本");
-        const items: Array<{product:string;qty:number;price:number;[key:string]:any}> = [];
+        const items: Array<{
+          product: string;
+          qty: number;
+          price: number;
+          [key: string]: any;
+        }> = [];
         let total = new Decimal(0);
         for (const item of v.items) {
           const p = await required(db, "products", item.product);
@@ -707,11 +804,24 @@ export async function action(
         out = await db.put("quotes", {
           ...previous,
           ...v,
-          containerPricing: Object.fromEntries(Object.entries((previous || revision)?.containerPricing || {}).filter(([key]) => {
-            const base=previous || revision;
-            const old=base?.items.find((i:any)=>i.product===key);
-            return base?.currency===v.currency && old && items.some(i=>i.product===key && i.qty===old.qty && i.price===old.price);
-          })),
+          containerPricing: Object.fromEntries(
+            Object.entries(
+              (previous || revision)?.containerPricing || {},
+            ).filter(([key]) => {
+              const base = previous || revision;
+              const old = base?.items.find((i: any) => i.product === key);
+              return (
+                base?.currency === v.currency &&
+                old &&
+                items.some(
+                  (i) =>
+                    i.product === key &&
+                    i.qty === old.qty &&
+                    i.price === old.price,
+                )
+              );
+            }),
+          ),
           id: previous?.id || uid("QT"),
           group,
           revision: revisionNo,
@@ -920,11 +1030,11 @@ export async function action(
             "同一报价系列已成交 / Another revision has already been accepted",
           );
         const orderId = uid("SO");
-        if(await db.get("orders",orderId)) fail("订单编号冲突，请重试");
+        if (await db.get("orders", orderId)) fail("订单编号冲突，请重试");
         out = await db.put("orders", {
           ...q,
           id: orderId,
-          piNumber: "PI-"+orderId,
+          piNumber: "PI-" + orderId,
           quote: q.id,
           quoteGroup: q.group,
           confirmedAt: businessNow().toISOString(),
@@ -950,7 +1060,7 @@ export async function action(
         const v = z
           .object({
             transaction: text,
-            collectionKind:z.enum(["deposit","balance"]).optional(),
+            collectionKind: z.enum(["deposit", "balance"]).optional(),
             key: text.optional(),
             customer: text.optional(),
             receivedAt: day.optional(),
@@ -1016,7 +1126,7 @@ export async function action(
         out = await db.put("receipts", {
           ...v,
           amount: money(v.amount),
-          collectionKind:v.collectionKind,
+          collectionKind: v.collectionKind,
           allocations: v.allocations.map((a) => ({
             ...a,
             amount: money(a.amount),

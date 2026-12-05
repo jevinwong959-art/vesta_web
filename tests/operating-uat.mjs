@@ -205,6 +205,12 @@ test(
         return p;
       };
       const button = (p, name) => p.getByRole("button", { name, exact: true });
+      const refresh = async (p) => {
+        await button(p, "刷新").click();
+        await p.waitForFunction(
+          () => !document.querySelector('button[aria-label="刷新"]')?.disabled,
+        );
+      };
       const nav = (p, name) =>
         p.locator("nav").getByRole("button", { name, exact: true }).click();
       const login = async (p, user) => {
@@ -219,6 +225,85 @@ test(
       };
       const owner = await page();
       await login(owner, "director");
+      await nav(owner, "客户与跟进");
+      await owner.getByText("文字／语音快速录入", { exact: true }).click();
+      const quick = owner
+        .locator("details")
+        .filter({ has: owner.getByText("文字／语音快速录入", { exact: true }) })
+        .last();
+      await quick.getByLabel("录入内容").fill("测试任务 2099-03-04");
+      await quick.getByRole("button", { name: "生成草稿" }).click();
+      assert.equal(
+        await quick.getByLabel("截止日期").inputValue(),
+        "2099-03-04",
+      );
+      await quick.getByRole("button", { name: "取消草稿" }).click();
+      const taskCount = () =>
+        owner.evaluate(
+          async () => (await (await fetch("/api/v1/data/tasks")).json()).length,
+        );
+      assert.equal(await taskCount(), 0);
+      // Drive the browser's recognition result and denial paths with fictional input.
+      await owner.evaluate(() => {
+        window.SpeechRecognition = class {
+          start() {
+            this.onresult({ results: [[{ transcript: "语音验收任务" }]] });
+            this.onend();
+          }
+          stop() {}
+          abort() {}
+        };
+      });
+      await quick.getByRole("button", { name: "语音输入" }).click();
+      assert.match(
+        await quick.getByLabel("录入内容").inputValue(),
+        /语音验收任务/,
+      );
+      await quick.getByRole("button", { name: "生成草稿" }).click();
+      await quick.getByLabel("任务标题").fill("已核对的虚构任务");
+      await quick.getByRole("button", { name: "确认提交" }).click();
+      await quick.getByText("已保存", { exact: true }).waitFor();
+      assert.equal(await taskCount(), 1);
+      await owner.evaluate(() => {
+        window.SpeechRecognition = class {
+          start() {
+            this.onerror();
+            this.onend();
+          }
+          stop() {}
+          abort() {}
+        };
+      });
+      await quick.getByRole("button", { name: "语音输入" }).click();
+      await quick.getByText("未取得语音，可继续输入文字。").waitFor();
+      await quick.getByLabel("录入内容").fill("文字录入任务");
+      await quick.getByRole("button", { name: "生成草稿" }).click();
+      await quick.getByRole("button", { name: "确认提交" }).click();
+      await quick.getByText("已保存", { exact: true }).waitFor();
+      assert.equal(await taskCount(), 2);
+      await nav(owner, "应付与海运费");
+      await owner.getByText("新增供应商账单", { exact: true }).click();
+      const billForm = owner
+        .locator("form.trade-form")
+        .filter({ has: owner.getByRole("heading", { name: "供应商发票" }) });
+      await billForm.getByLabel("收款公司").fill("Fictional UAT Vendor");
+      await billForm.getByLabel("发票号").fill("FIXTURE-INV-580");
+      await billForm.getByLabel("开票日期").fill("2026-01-01");
+      await billForm.getByLabel("到期日").fill("2026-02-01");
+      await billForm.getByLabel("币种").selectOption("USD");
+      await billForm.getByLabel("金额").fill("80");
+      await billForm.getByRole("button", { name: "保存", exact: true }).click();
+      await billForm.getByRole("status").waitFor();
+      await nav(owner, "数据中心");
+      await owner.getByLabel("全局搜索").fill("FIXTURE-INV-580");
+      await button(owner, "搜索").click();
+      await owner
+        .locator("tr")
+        .filter({ hasText: "FIXTURE-INV-580" })
+        .getByRole("button", { name: "查看" })
+        .click();
+      await owner.getByText(/未付 80.00/).waitFor();
+      await nav(owner, "经营总览");
       await nav(owner, "权限与设置");
       for (const [username, role] of [
         ["seller", "sales"],
@@ -285,20 +370,20 @@ test(
       await button(buyer, "查看清单并提交需求").click();
       await buyer.locator('input[name="address"]').fill("Fixture dock");
       await button(buyer, "提交申请").click();
-      await button(sales, "刷新").click();
+      await refresh(sales);
       await nav(sales, "询价申请");
       await button(sales, "创建报价").first().click();
       await save(sales);
       await nav(sales, "报价与审批");
       await button(sales, "查看详情").click();
       await button(sales, "提交审批").click();
-      await button(mgr, "刷新").click();
+      await refresh(mgr);
       await nav(mgr, "报价与审批");
       await button(mgr, "查看详情").click();
       await button(mgr, "退回修改").click();
       await mgr.getByLabel(/退回原因/).fill("Clarify terms");
       await save(mgr);
-      await button(sales, "刷新").click();
+      await refresh(sales);
       await button(sales, "查看详情").click();
       await button(sales, "创建修订版本").click();
       await save(sales);
@@ -309,12 +394,12 @@ test(
           .getByRole("button", { name: "查看详情" });
       await quoteDetails(sales).click();
       await button(sales, "提交审批").click();
-      await button(mgr, "刷新").click();
+      await refresh(mgr);
       await quoteDetails(mgr).click();
       await button(mgr, "审批通过").click();
       await mgr.getByLabel(/审批意见/).fill("Fixture approval");
       await save(mgr);
-      await button(sales, "刷新").click();
+      await refresh(sales);
       await quoteDetails(sales).click();
       refuseMail = true;
       await button(sales, "发布给客户").click();
@@ -352,7 +437,7 @@ test(
         );
         await new Promise((ok) => setTimeout(ok, 200));
       }
-      await button(buyer, "刷新").click();
+      await refresh(buyer);
       await nav(buyer, "我的报价");
       await button(buyer, "查看详情").click();
       const download = buyer.waitForEvent("download");
@@ -366,17 +451,17 @@ test(
       await button(buyer, "接受报价并生成订单").click();
       await button(buyer, "确认接受并生成订单").click();
       await nav(owner, "库存台账");
-      await button(mgr, "刷新").click();
+      await refresh(mgr);
       await nav(mgr, "库存台账");
       await button(mgr, "申请调整").click();
       const adj = mgr.locator(".modal");
       await adj.locator("input[type=number]").fill("40");
       await adj.getByLabel(/调整依据/).fill("Opening count");
       await save(mgr);
-      await button(owner, "刷新").click();
+      await refresh(owner);
       await button(owner, "批准调整").click();
       const order = async (p) => {
-        await button(p, "刷新").click();
+        await refresh(p);
         await nav(p, "订单履约");
         await button(p, "查看详情").first().click();
       };
@@ -430,7 +515,7 @@ test(
         await save(mgr);
       }
       await receipt("3360", "FICTION-BALANCE");
-      await button(owner, "刷新").click();
+      await refresh(owner);
       await nav(owner, "合同档案");
       const contract = await PDFDocument.create();
       contract.addPage();
@@ -441,7 +526,7 @@ test(
       });
       await button(owner, "上传合同").click();
       await owner.locator('a[href$="/download"]').first().waitFor();
-      await button(buyer, "刷新").click();
+      await refresh(buyer);
       await button(buyer, "合同").click();
       const contractDownload = buyer.waitForEvent("download");
       await buyer.locator('a[href$="/download"]').first().click();
@@ -451,7 +536,7 @@ test(
       await button(buyer, "查看清单并提交需求").click();
       await buyer.locator('input[name="address"]').fill("Fixture cancellation");
       await button(buyer, "提交申请").click();
-      await button(sales, "刷新").click();
+      await refresh(sales);
       await nav(sales, "询价申请");
       await button(sales, "创建报价").click();
       await save(sales);
@@ -462,7 +547,7 @@ test(
         .getByRole("button", { name: "查看详情" })
         .click();
       await button(sales, "提交审批").click();
-      await button(mgr, "刷新").click();
+      await refresh(mgr);
       await nav(mgr, "报价与审批");
       await mgr
         .locator("tr")
@@ -472,14 +557,14 @@ test(
       await button(mgr, "审批通过").click();
       await mgr.getByLabel(/审批意见/).fill("Approved");
       await save(mgr);
-      await button(sales, "刷新").click();
+      await refresh(sales);
       await sales
         .locator("tr")
         .filter({ hasText: "已批准" })
         .getByRole("button", { name: "查看详情" })
         .click();
       await button(sales, "发布给客户").click();
-      await button(buyer, "刷新").click();
+      await refresh(buyer);
       await nav(buyer, "我的报价");
       await buyer
         .locator("tr")
@@ -534,10 +619,10 @@ test(
           body: JSON.stringify({ message: "offline test" }),
         }),
       );
-      await button(owner, "刷新").click();
+      await refresh(owner);
       await owner.getByText(/连接失败，上次同步/).waitFor();
       await owner.unroute("**/api/v1/health");
-      await button(owner, "刷新").click();
+      await refresh(owner);
       await owner.getByText("本地数据库已连接", { exact: true }).waitFor();
       const resetPage = await page();
       await button(resetPage, "忘记密码？").click();

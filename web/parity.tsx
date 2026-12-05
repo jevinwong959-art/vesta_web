@@ -921,6 +921,10 @@ export function DataCenter({
               customers: "客户",
               quotes: "报价",
               orders: "订单",
+              bills: "供应商账单",
+              remittances: "对外汇款",
+              freights: "海运费",
+              freightPayments: "海运付款",
             } as Record<string, string>
           )[r.kind],
           r.title,

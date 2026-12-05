@@ -2,6 +2,7 @@ import { ForbiddenException, NotFoundException } from "@nestjs/common";
 import { User } from "./auth";
 import { read } from "./db";
 import { listData } from "./domain";
+import { financialKinds, rights } from "./trade-finance";
 
 export async function detailView(u: User, kind: string, id: string) {
   if (
@@ -11,12 +12,14 @@ export async function detailView(u: User, kind: string, id: string) {
       "inquiries",
       "contracts",
       "receipts",
+      ...financialKinds,
       "products",
     ].includes(kind)
   )
     throw new NotFoundException();
   const row = (await listData(u, kind)).find((r) => r.id === id);
   if (!row) throw new NotFoundException();
+  if (financialKinds.includes(kind)) return row;
   return read(async (db) => {
     const users = (await db.client.query("SELECT id,name FROM users")).rows;
     const names = Object.fromEntries(users.map((x) => [x.id, x.name]));
@@ -105,14 +108,36 @@ export async function searchView(u: User, query: string) {
   if (!q) return [];
   const results = [];
   const ships = await listData(u, "shipments");
-  for (const kind of ["customers", "products", "quotes", "orders"]) {
+  const access = await read((db) => rights(db, u));
+  const finance = access.finance
+    ? financialKinds
+    : access.freight
+      ? ["freights", "freightPayments"]
+      : [];
+  for (const kind of [
+    "customers",
+    "products",
+    "quotes",
+    "orders",
+    ...finance,
+  ]) {
     for (const row of await listData(u, kind)) {
       if (
         [
           row.id,
           row.name,
           row.en,
-          row.sku, row.piNumber, row.poNumber, row.invoiceNumber,
+          row.sku,
+          row.invoice,
+          row.workNo,
+          row.company,
+          row.forwarder,
+          row.reference,
+          row.blNo,
+          row.container,
+          row.piNumber,
+          row.poNumber,
+          row.invoiceNumber,
           row.spec,
           row.contact,
           row.email,
@@ -128,9 +153,15 @@ export async function searchView(u: User, query: string) {
         results.push({
           kind,
           id: row.id,
-          title: row.name || row.id,
+          title:
+            row.name || row.invoice || row.workNo || row.reference || row.id,
           description:
-            row.sku || row.customerSnapshot?.name || row.contact || "",
+            row.company ||
+            row.forwarder ||
+            row.sku ||
+            row.customerSnapshot?.name ||
+            row.contact ||
+            "",
         });
     }
   }
@@ -165,7 +196,10 @@ export function businessExport(kind: string, rows: any[]) {
       ["币种", (r) => r.currency],
     ],
     orders: [
-      ["订单", (r) => r.id], ["PI",r=>r.piNumber], ["PO",r=>r.poNumber], ["发票号",r=>r.invoiceNumber],
+      ["订单", (r) => r.id],
+      ["PI", (r) => r.piNumber],
+      ["PO", (r) => r.poNumber],
+      ["发票号", (r) => r.invoiceNumber],
       ["客户", (r) => r.customerSnapshot?.name || r.customer],
       ["确认日期", (r) => r.confirmedAt || r.createdAt],
       ["币种", (r) => r.currency],
@@ -187,12 +221,65 @@ export function businessExport(kind: string, rows: any[]) {
       ["已发布", (r) => (r.published ? "是" : "否")],
     ],
   };
-  for(const [table,keys] of Object.entries({
-    bills:["id","company","invoice","issued","due","currency","amount","paid"],
-    remittances:["id","company","reference","date","currency","amount","allocations","unallocated"],
-    freights:["id","forwarder","workNo","handler","carrier","blNo","origin","destination","etd","eta","container","approvedBy","currency","amount","paid"],
-    freightPayments:["id","reference","date","currency","amount","allocations"]
-  })) schemas[table]=keys.map(key=>[key,r=>Array.isArray(r[key])?r[key].map((a:any)=>a.id+"="+a.amount).join(" / "):r[key]]);
+  for (const [table, keys] of Object.entries({
+    bills: [
+      "id",
+      "company",
+      "invoice",
+      "issued",
+      "due",
+      "currency",
+      "amount",
+      "paid",
+    ],
+    remittances: [
+      "id",
+      "company",
+      "reference",
+      "date",
+      "currency",
+      "amount",
+      "allocations",
+      "unallocated",
+    ],
+    freights: [
+      "id",
+      "forwarder",
+      "workNo",
+      "handler",
+      "carrier",
+      "blNo",
+      "origin",
+      "destination",
+      "etd",
+      "eta",
+      "container",
+      "approvedBy",
+      "currency",
+      "amount",
+      "paid",
+    ],
+    freightPayments: [
+      "id",
+      "reference",
+      "date",
+      "currency",
+      "amount",
+      "allocations",
+    ],
+  }))
+    schemas[table] = keys.map((key) => [
+      key,
+      (r) =>
+        Array.isArray(r[key])
+          ? r[key].map((a: any) => a.id + "=" + a.amount).join(" / ")
+          : r[key],
+    ]);
+  if (kind === "bills" || kind === "freights")
+    schemas[kind].push([
+      "未付余额",
+      (r) => Number((r.amount - r.paid).toFixed(2)),
+    ]);
   const cols = schemas[kind];
   if (kind === "products" && rows.some((r) => r.cost !== undefined))
     cols.push(["成本CNY", (r) => r.cost]);

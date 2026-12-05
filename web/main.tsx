@@ -164,11 +164,12 @@ const portalTitles: Record<string, [string, string]> = {
   profile: ["公司资料", "Company profile"],
 };
 import { Pricing, Identifiers } from "./trade-forms";
-import {Finance,Grants} from "./trade-finance";
-import {Commissions} from "./commissions";
+import { Finance, Grants } from "./trade-finance";
+import { TaskPanel } from "./tasks";
+import { Commissions } from "./commissions";
 const navigation = [
-  ["commissions","提成与销售报表","Commissions & reports",Wallet],
-  ["finance","应付与海运费","Payables & freight", Wallet],
+  ["commissions", "提成与销售报表", "Commissions & reports", Wallet],
+  ["finance", "应付与海运费", "Payables & freight", Wallet],
   ["dashboard", "经营总览", "Overview", LayoutDashboard],
   ["customers", "客户与跟进", "Customers", Users],
   ["products", "产品与价格", "Products", Package],
@@ -207,6 +208,10 @@ function Session({ end }: { end: () => void }) {
     [notice, setNotice] = useState(""),
     [busy, setBusy] = useState(false),
     [query, setQuery] = useState(""),
+    [financeTarget, setFinanceTarget] = useState<{
+      kind: string;
+      id: string;
+    } | null>(null),
     [statusFilter, setStatusFilter] = useState("all"),
     [form, setForm] = useState<Form | null>(null),
     [importKind, setImportKind] = useState<string | null>(null),
@@ -226,6 +231,7 @@ function Session({ end }: { end: () => void }) {
     [reference, setReference] = useState<string | null>(null);
   const activeSession = useRef(user?.csrf);
   const loadVersion = useRef(0);
+  const [refreshing, setRefreshing] = useState(false);
   activeSession.current = user?.csrf;
   const en = lang === "en",
     T = (zh: string, english: string) => (en ? english : zh);
@@ -289,6 +295,7 @@ function Session({ end }: { end: () => void }) {
   async function load() {
     if (!user) return;
     const version = ++loadVersion.current;
+    setRefreshing(true);
     const current = () =>
       version === loadVersion.current && user.csrf === activeSession.current;
     try {
@@ -326,31 +333,41 @@ function Session({ end }: { end: () => void }) {
               : ["settings"]),
             ...(user.role === "owner" ? ["audits"] : []),
           ];
-      const result = await Promise.all(
-        kinds.map(async (k) => [k, await api("data/" + k)]),
-      );
-      const next = Object.fromEntries(result);
-      if (!current()) return;
-      if (["owner"].includes(user.role)) next.users = await api("users");
-      if (user.role === "owner")
-        next.customerDirectory = await api("customer-directory");
-      if (["owner", "manager", "sales"].includes(user.role))
-        next.salesDirectory = await api("sales-directory");
+      const requests = kinds.map(async (k) => [k, await api("data/" + k)]);
       if (!portal) {
-        const [access]=await api("data/tradeAccess");next.tradeAccess=[access];
-        next.tradeStaff=await api("trade/staff");next.commissionSummary=await api("data/commissionSummary");next.commissionRates=await api("data/commissionRates");
-        if(user.role==="owner")next.tradeGrants=await api("data/tradeGrants");
-        await Promise.all((access.finance?["bills","remittances","freights","freightPayments"]:access.freight?["freights","freightPayments"]:[]).map(async kind=>{next[kind]=await api("data/"+kind)}));
+        requests.push(
+          api("trade/workspace").then((v) => ["tradeWorkspace", v]),
+          api("sales-directory").then((v) => ["salesDirectory", v]),
+        );
+        if (user.role === "owner")
+          requests.push(
+            api("users").then((v) => ["users", v]),
+            api("customer-directory").then((v) => ["customerDirectory", v]),
+          );
+      }
+      const next = Object.fromEntries(await Promise.all(requests));
+      if (next.tradeWorkspace) {
+        Object.assign(next, next.tradeWorkspace);
+        delete next.tradeWorkspace;
       }
       if (current()) {
         setOperating(health.mode === "operations");
         setReferenceDate(health.referenceDate);
         setReference(health.referenceDate);
         setData(next);
+        setDetail((previous) =>
+          previous?.id &&
+          (previous.detailKind === "quotes" ||
+            String(previous.id).startsWith("QT-"))
+            ? next.quotes?.find((row: Row) => row.id === previous.id) || null
+            : previous,
+        );
         setLastSync(new Date().toLocaleString());
       }
     } catch (error) {
       if (current()) throw error;
+    } finally {
+      if (current()) setRefreshing(false);
     }
   }
   useEffect(() => {
@@ -864,7 +881,15 @@ function Session({ end }: { end: () => void }) {
           required: false,
           type: "number",
         },
-        {key:"collectionKind",label:"回款性质",options:[{value:"deposit",label:"定金"},{value:"balance",label:"尾款"}],value:o?.paid?"balance":"deposit"},
+        {
+          key: "collectionKind",
+          label: "回款性质",
+          options: [
+            { value: "deposit", label: "定金" },
+            { value: "balance", label: "尾款" },
+          ],
+          value: o?.paid ? "balance" : "deposit",
+        },
         { key: "transaction", label: "银行交易号 / Transaction ID" },
         { key: "note", label: "说明 / Note", type: "textarea" },
       ],
@@ -873,7 +898,7 @@ function Session({ end }: { end: () => void }) {
           key,
           customer: v.customer,
           receivedAt: v.receivedAt,
-          collectionKind:v.collectionKind,
+          collectionKind: v.collectionKind,
           transaction: v.transaction,
           settlementRate: v.settlementRate || undefined,
           currency: v.currency,
@@ -1038,14 +1063,17 @@ function Session({ end }: { end: () => void }) {
   const allowed = (id: string) =>
     portal
       ? ["products", "quotes", "orders", "profile"].includes(id)
-      : id==="finance"?!!(data.tradeAccess?.[0]?.finance||data.tradeAccess?.[0]?.freight): id === "audits"
-        ? user?.role === "owner"
-        : id === "mails"
-          ? ["owner", "manager"].includes(user?.role || "")
-          : id === "settings"
+      : id === "finance"
+        ? !!(data.tradeAccess?.[0]?.finance || data.tradeAccess?.[0]?.freight)
+        : id === "audits"
+          ? user?.role === "owner"
+          : id === "mails"
             ? ["owner", "manager"].includes(user?.role || "")
-            : id !== "profile";
+            : id === "settings"
+              ? ["owner", "manager"].includes(user?.role || "")
+              : id !== "profile";
   const go = (id: string, filter = "all") => {
+    setFinanceTarget(null);
     window.scrollTo({ top: 0 });
     setSummaryDetail(null);
     setPage(id);
@@ -1592,6 +1620,7 @@ function Session({ end }: { end: () => void }) {
             </button>
             <button
               className="icon-btn"
+              disabled={refreshing}
               aria-label={T("刷新", "Refresh")}
               onClick={() => load().catch((e) => setError(e.message))}
             >
@@ -1804,9 +1833,14 @@ function Session({ end }: { end: () => void }) {
             page !== "customers" &&
             page !== "settings" &&
             !(portal && page === "products") &&
-            !["commissions","finance","data", "profile", "notifications", "receipts"].includes(
-              page,
-            ) && (
+            ![
+              "commissions",
+              "finance",
+              "data",
+              "profile",
+              "notifications",
+              "receipts",
+            ].includes(page) && (
               <div
                 className={
                   "toolbar" + (page === "orders" ? " order-toolbar" : "")
@@ -2231,6 +2265,18 @@ function Session({ end }: { end: () => void }) {
               onImport={setImportKind}
               canImportProducts={user.role === "owner"}
               onOpen={(kind, id) => {
+                if (
+                  [
+                    "bills",
+                    "remittances",
+                    "freights",
+                    "freightPayments",
+                  ].includes(kind)
+                ) {
+                  go("finance");
+                  setFinanceTarget({ kind, id });
+                  return;
+                }
                 const row = rows(kind).find((r) => r.id === id);
                 if (!row) return;
                 if (kind === "products") {
@@ -2335,11 +2381,24 @@ function Session({ end }: { end: () => void }) {
               )}
             </section>
           )}
-          {page==="commissions"&&!portal&&<Commissions data={data} run={run} user={user}/>}
-          {page==="finance"&&!portal&&<Finance data={data} run={run} user={user}/>}
-          {page==="settings"&&user.role==="owner"&&<Grants data={data} run={run}/>}
-          {page === "quotes" && user.role==="owner" && <Pricing quotes={rows("quotes")} run={run}/>}
-          {page === "orders" && !portal && <Identifiers orders={rows("orders")} run={run}/>}
+          {page === "customers" && !portal && (
+            <TaskPanel data={data} user={user} run={run} />
+          )}
+          {page === "commissions" && !portal && (
+            <Commissions data={data} run={run} user={user} />
+          )}
+          {page === "finance" && !portal && (
+            <Finance data={data} run={run} user={user} target={financeTarget} />
+          )}
+          {page === "settings" && user.role === "owner" && (
+            <Grants data={data} run={run} />
+          )}
+          {page === "quotes" && user.role === "owner" && (
+            <Pricing quotes={rows("quotes")} run={run} />
+          )}
+          {page === "orders" && !portal && (
+            <Identifiers orders={rows("orders")} run={run} />
+          )}
           {page === "quotes" && (
             <section className="card">
               {table(

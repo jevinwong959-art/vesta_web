@@ -137,6 +137,62 @@ test("authentication, CSRF, row scopes and restricted fields", async () => {
   assert.equal((await request("owner", "data/products"))[0].cost, 31);
 });
 
+test("assigned tasks enforce private and team visibility, file scope, due dates and completion", async () => {
+  const input = {
+    title: "Fictional follow-up",
+    assignee: users.sales.id,
+    visibility: "private",
+    due: "2020-01-01",
+    notes: "fixture",
+  };
+  const t = await act("owner", "task-save", input);
+  assert(
+    (await request("sales", "data/tasks")).find((r) => r.id === t.id)?.overdue,
+  );
+  assert(!(await request("sales2", "data/tasks")).some((r) => r.id === t.id));
+  await act("sales", "task-file", {
+    id: t.id,
+    name: "fixture.pdf",
+    content: await validPdf(),
+  });
+  for (const [name, status] of [
+    ["sales", 200],
+    ["sales2", 403],
+    ["buyer", 403],
+  ]) {
+    const r = await fetch(url + "trade/tasks/" + t.id + "/file", {
+      headers: { Cookie: users[name].cookie },
+    });
+    assert.equal(r.status, status);
+    if (status === 200)
+      assert.equal(
+        Buffer.from(await r.arrayBuffer())
+          .subarray(0, 5)
+          .toString(),
+        "%PDF-",
+      );
+  }
+  await act("sales2", "task-status", { id: t.id, status: "completed" }, 403);
+  await act("sales", "task-status", { id: t.id, status: "completed" });
+  assert.equal(
+    (await request("owner", "data/tasks")).find((r) => r.id === t.id).overdue,
+    false,
+  );
+  const team = await act("owner", "task-save", {
+    ...input,
+    visibility: "team",
+  });
+  assert(
+    (await request("manager", "data/tasks")).some((r) => r.id === team.id),
+  );
+  await act(
+    "sales",
+    "task-save",
+    { ...input, assignee: users.sales2.id, customer: "C-001" },
+    403,
+  );
+});
+
 let quote, order;
 test("quote approval and concurrent acceptance create exactly one order", async () => {
   quote = await act("sales", "quote-save", {
@@ -1864,47 +1920,276 @@ test("last available stock is reserved once and invalid split verification rolls
     "pending",
   );
 });
-test("supplier allocation, freight approval, private documents and concurrent balances",async()=>{
-  const bill=async(invoice)=>act("owner","bill-create",{company:"Demo Vendor",invoice,issued:"2026-01-01",due:"2026-02-01",amount:100,currency:"USD"});
-  const a=await bill("TEST-A"), b=await bill("TEST-B");
-  const transfer={reference:"TWO-BILLS",date:"2026-01-03",amount:120,currency:"USD",company:"Demo Vendor",allocations:[{id:a.id,amount:100},{id:b.id,amount:20}]};
-  const first=await act("owner","remittance-create",transfer);
-  assert.equal((await act("owner","remittance-create",transfer)).id,first.id);
-  await request("sales","data/bills",undefined,403);
-  await act("owner","trade-grant",{id:users.sales.id,finance:false,freight:true});
-  const f=await act("owner","freight-save",{forwarder:"Demo Shipping",workNo:"TEST-WORK",handler:users.owner.id,etd:"2026-01-01",eta:"2026-01-10",amount:90,currency:"USD"});
-  assert.equal((await request("sales","data/freights")).length,0);
-  await act("sales","trade-file",{id:f.id,kind:"freights",name:"test.pdf",content:await validPdf()},403);
-  const pay=(reference,amount,expected)=>act("owner","freight-pay",{id:f.id,currency:"USD",date:"2026-01-02",reference,amount},expected);
-  await pay("FIRST",30,400);await act("owner","freight-approve",{id:f.id});await pay("FIRST",30);
-  const race=await Promise.allSettled([pay("LAST-A",60),pay("LAST-B",60)]);assert.equal(race.filter(x=>x.status==="fulfilled").length,1);
-  assert.equal((await request("owner","data/freights")).find(r=>r.id===f.id).paid,90);
-  await act("owner","trade-grant",{id:users.sales.id,finance:false,freight:false});
+test("supplier allocation, freight approval, private documents and concurrent balances", async () => {
+  const bill = async (invoice) =>
+    act("owner", "bill-create", {
+      company: "Demo Vendor",
+      invoice,
+      issued: "2026-01-01",
+      due: "2026-02-01",
+      amount: 100,
+      currency: "USD",
+    });
+  const a = await bill("TEST-A"),
+    b = await bill("TEST-B");
+  const transfer = {
+    reference: "TWO-BILLS",
+    date: "2026-01-03",
+    amount: 120,
+    currency: "USD",
+    company: "Demo Vendor",
+    allocations: [
+      { id: a.id, amount: 100 },
+      { id: b.id, amount: 20 },
+    ],
+  };
+  await act(
+    "owner",
+    "remittance-create",
+    { ...transfer, currency: "CNY" },
+    400,
+  );
+  await act(
+    "owner",
+    "remittance-create",
+    { ...transfer, company: "Other fictional vendor" },
+    400,
+  );
+  const first = await act("owner", "remittance-create", transfer);
+  assert.equal(
+    (await act("owner", "remittance-create", transfer)).id,
+    first.id,
+  );
+  await request("sales", "data/bills", undefined, 403);
+  await act("owner", "trade-file", {
+    kind: "bills",
+    id: a.id,
+    name: "fixture.pdf",
+    content: await validPdf(),
+  });
+  await act("owner", "trade-grant", {
+    id: users.sales.id,
+    finance: true,
+    freight: false,
+  });
+  assert.equal((await request("sales", "detail/bills/" + a.id)).id, a.id);
+  assert(
+    (await request("sales", "search?q=TEST-A")).some((r) => r.id === a.id),
+  );
+  const file = () =>
+    fetch(url + "trade/bills/" + a.id + "/file", {
+      headers: { Cookie: users.sales.cookie },
+    });
+  assert.equal((await file()).status, 200);
+  const csv = await fetch(
+    url + "export/bills?q=TEST-&status=" + encodeURIComponent("部分付款"),
+    { headers: { Cookie: users.sales.cookie } },
+  );
+  assert.equal(csv.status, 200);
+  const report = await csv.text();
+  assert(report.includes("TEST-B") && !report.includes("TEST-A"));
+  await act("owner", "trade-grant", {
+    id: users.sales.id,
+    finance: false,
+    freight: false,
+  });
+  assert.equal((await file()).status, 403);
+  await request("sales", "detail/bills/" + a.id, undefined, 403);
+  assert(
+    !(await request("sales", "search?q=TEST-A")).some((r) => r.id === a.id),
+  );
+  await act("owner", "trade-grant", {
+    id: users.sales.id,
+    finance: false,
+    freight: true,
+  });
+  const f = await act("owner", "freight-save", {
+    forwarder: "Demo Shipping",
+    workNo: "TEST-WORK",
+    handler: users.owner.id,
+    etd: "2026-01-01",
+    eta: "2026-01-10",
+    amount: 90,
+    currency: "USD",
+  });
+  assert.equal((await request("sales", "data/freights")).length, 0);
+  await act(
+    "sales",
+    "trade-file",
+    { id: f.id, kind: "freights", name: "test.pdf", content: await validPdf() },
+    403,
+  );
+  const pay = (reference, amount, expected) =>
+    act(
+      "owner",
+      "freight-pay",
+      { id: f.id, currency: "USD", date: "2026-01-02", reference, amount },
+      expected,
+    );
+  await pay("FIRST", 30, 400);
+  await act("owner", "freight-approve", { id: f.id });
+  await pay("FIRST", 30);
+  const race = await Promise.allSettled([pay("LAST-A", 60), pay("LAST-B", 60)]);
+  assert.equal(race.filter((x) => x.status === "fulfilled").length, 1);
+  assert.equal(
+    (await request("owner", "data/freights")).find((r) => r.id === f.id).paid,
+    90,
+  );
+  await act("owner", "trade-grant", {
+    id: users.sales.id,
+    finance: false,
+    freight: false,
+  });
 });
-test("container costing through verified receipts, staged commission and sales workbook",async()=>{
-  await act("owner","product-listing",{id:"P-001",listed:true});
-  const q=await act("sales","quote-save",{customer:"C-001",currency:"CNY",items:[{product:"P-001",qty:100,price:48}],depositPct:30,valid:"2099-01-01",eta:"2099-03-01"});
-  const payload={id:q.id,product:"P-001",settings:{capacity:"67",port:"0",consolidation:"0",freight:"0",dutyBasis:"0",dutyRate:"0",profitPerContainer:"0"},line:{product:"",code:"",specs:"",length:"40",width:"30",height:"25",packing:"1",quantity:"100",supplierPrice:"8",currency:"USD",exchange:"6",tax:"0",dutyRate:"",consolidation:"",profit:""},margin:"",usdRate:6};
-  await act("sales","container-apply",payload,403);
-  const priced=await act("owner","container-apply",payload);assert.equal(priced.total,4800);
-  assert.equal((await request("sales","detail/quotes/"+q.id)).containerPricing,undefined);
-  await act("sales","quote-submit",{id:q.id});await act("owner","container-apply",payload,400);
-  const pending=await request("owner","detail/quotes/"+q.id);
-  for(const approver of pending.approvers)await act(Object.keys(users).find(k=>users[k].id===approver),"quote-decide",{id:q.id,approve:true,note:"fictional review"});
-  await act("sales","quote-publish",{id:q.id});const [o,retry]=await Promise.all([act("buyer","quote-accept",{id:q.id}),act("buyer","quote-accept",{id:q.id})]);assert.equal(o.id,retry.id);
-  const full=await act("sales","order-identifiers",{id:o.id,poNumber:"TEST-PO-580",invoiceNumber:"TEST-INV-580"});assert.equal(full.piNumber,"PI-"+o.id);
-  assert((await request("sales","search?q=TEST-INV-580")).some(r=>r.id===o.id));
-  await act("owner","commission-classify",{id:o.id,category:"custom"});
-  const summary=async()=>(await request("owner","data/commissionSummary")).find(r=>r.id===o.id);
-  const receive=async(transaction,amount,collectionKind)=>{const r=await act("sales","receipt-create",{transaction,amount,currency:"CNY",allocations:[{order:o.id,amount}],collectionKind,note:"fictional"});await act("owner","receipt-verify",{id:r.id});return r};
-  const deposit=await receive("E2E-DEPOSIT",1440,"deposit");assert.equal((await summary()).payable,72);
-  await act("owner","commission-pay",{id:o.id,reference:"DEMO-PAYOUT",date:"2026-01-02",amount:72});
-  await receive("E2E-PART",1000,"balance");assert.equal((await summary()).payable,0);
-  await receive("E2E-LAST",2360,"balance");assert.equal((await summary()).payable,168);
-  await act("owner","receipt-reverse",{id:deposit.id,reason:"fictional reversal"});assert.equal((await summary()).overpaid,72);
-  const sales=(await summary()).salesperson;
-  const download=await fetch(url+"sales-report.xlsx?sales="+sales,{headers:{Cookie:users.owner.cookie}});assert.equal(download.status,200);
-  const {default:ExcelJS}=await import("exceljs");const workbook=new ExcelJS.Workbook();await workbook.xlsx.load(await download.arrayBuffer());
-  const findRows=name=>workbook.getWorksheet(name).getSheetValues().filter(row=>row?.[2]===o.id);
-  assert.equal(findRows("CNY 回款").reduce((sum,row)=>sum+row[6],0),3360);assert.equal(findRows("CNY 提成")[0][9],72);assert.equal(findRows("CNY 提成付款")[0][5],72);
+test("container costing through verified receipts, staged commission and sales workbook", async () => {
+  await act("owner", "product-listing", { id: "P-001", listed: true });
+  const q = await act("sales", "quote-save", {
+    customer: "C-001",
+    currency: "CNY",
+    items: [{ product: "P-001", qty: 100, price: 48 }],
+    depositPct: 30,
+    valid: "2099-01-01",
+    eta: "2099-03-01",
+  });
+  const payload = {
+    id: q.id,
+    product: "P-001",
+    settings: {
+      capacity: "67",
+      port: "0",
+      consolidation: "0",
+      freight: "0",
+      dutyBasis: "0",
+      dutyRate: "0",
+      profitPerContainer: "0",
+    },
+    line: {
+      product: "",
+      code: "",
+      specs: "",
+      length: "40",
+      width: "30",
+      height: "25",
+      packing: "1",
+      quantity: "100",
+      supplierPrice: "8",
+      currency: "USD",
+      exchange: "6",
+      tax: "0",
+      dutyRate: "",
+      consolidation: "",
+      profit: "",
+    },
+    margin: "",
+    usdRate: 6,
+  };
+  await act("sales", "container-apply", payload, 403);
+  const priced = await act("owner", "container-apply", payload);
+  assert.equal(priced.total, 4800);
+  assert.equal(
+    (await request("sales", "detail/quotes/" + q.id)).containerPricing,
+    undefined,
+  );
+  for (const [actor, status] of [
+    ["owner", 200],
+    ["sales", 403],
+    ["buyer", 403],
+  ]) {
+    const r = await fetch(url + "quotes/" + q.id + "/pricing/workbook", {
+      headers: { Cookie: users[actor].cookie },
+    });
+    assert.equal(r.status, status);
+    if (status === 200) {
+      const { default: ExcelJS } = await import("exceljs");
+      const book = new ExcelJS.Workbook();
+      await book.xlsx.load(await r.arrayBuffer());
+      assert.equal(
+        book.getWorksheet("报价汇总").getCell("I6").value.result,
+        4800,
+      );
+      assert.equal(
+        book.getWorksheet("Pricing2").getCell("AC2").value.result,
+        8,
+      );
+    }
+  }
+  await act("sales", "quote-submit", { id: q.id });
+  await act("owner", "container-apply", payload, 400);
+  const pending = await request("owner", "detail/quotes/" + q.id);
+  for (const approver of pending.approvers)
+    await act(
+      Object.keys(users).find((k) => users[k].id === approver),
+      "quote-decide",
+      { id: q.id, approve: true, note: "fictional review" },
+    );
+  await act("sales", "quote-publish", { id: q.id });
+  const [o, retry] = await Promise.all([
+    act("buyer", "quote-accept", { id: q.id }),
+    act("buyer", "quote-accept", { id: q.id }),
+  ]);
+  assert.equal(o.id, retry.id);
+  const full = await act("sales", "order-identifiers", {
+    id: o.id,
+    poNumber: "TEST-PO-580",
+    invoiceNumber: "TEST-INV-580",
+  });
+  assert.equal(full.piNumber, "PI-" + o.id);
+  assert(
+    (await request("sales", "search?q=TEST-INV-580")).some(
+      (r) => r.id === o.id,
+    ),
+  );
+  await act("owner", "commission-classify", { id: o.id, category: "custom" });
+  const summary = async () =>
+    (await request("owner", "data/commissionSummary")).find(
+      (r) => r.id === o.id,
+    );
+  const receive = async (transaction, amount, collectionKind) => {
+    const r = await act("sales", "receipt-create", {
+      transaction,
+      amount,
+      currency: "CNY",
+      allocations: [{ order: o.id, amount }],
+      collectionKind,
+      note: "fictional",
+    });
+    await act("owner", "receipt-verify", { id: r.id });
+    return r;
+  };
+  const deposit = await receive("E2E-DEPOSIT", 1440, "deposit");
+  assert.equal((await summary()).payable, 72);
+  await act("owner", "commission-pay", {
+    id: o.id,
+    reference: "DEMO-PAYOUT",
+    date: "2026-01-02",
+    amount: 72,
+  });
+  await receive("E2E-PART", 1000, "balance");
+  assert.equal((await summary()).payable, 0);
+  await receive("E2E-LAST", 2360, "balance");
+  assert.equal((await summary()).payable, 168);
+  await act("owner", "receipt-reverse", {
+    id: deposit.id,
+    reason: "fictional reversal",
+  });
+  assert.equal((await summary()).overpaid, 72);
+  const sales = (await summary()).salesperson;
+  const download = await fetch(url + "sales-report.xlsx?sales=" + sales, {
+    headers: { Cookie: users.owner.cookie },
+  });
+  assert.equal(download.status, 200);
+  const { default: ExcelJS } = await import("exceljs");
+  const workbook = new ExcelJS.Workbook();
+  await workbook.xlsx.load(await download.arrayBuffer());
+  const findRows = (name) =>
+    workbook
+      .getWorksheet(name)
+      .getSheetValues()
+      .filter((row) => row?.[2] === o.id);
+  assert.equal(
+    findRows("CNY 回款").reduce((sum, row) => sum + row[6], 0),
+    3360,
+  );
+  assert.equal(findRows("CNY 提成")[0][9], 72);
+  assert.equal(findRows("CNY 提成付款")[0][5], 72);
 });
