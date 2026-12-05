@@ -1,0 +1,259 @@
+@media screen {
+  .freight-ledger .freight-table {
+    min-width: 920px;
+  }
+  .freight-table th,
+  .freight-table td {
+    vertical-align: middle;
+  }
+  .freight-table th {
+    text-align: start;
+  }
+  .freight-table th:nth-child(n + 6):nth-child(-n + 8),
+  .freight-table td.freight-money {
+    text-align: end;
+  }
+  .freight-ledger-row td small {
+    display: block;
+    color: var(--muted);
+    font-size: 11px;
+    line-height: 1.45;
+    margin-top: 4px;
+    overflow-wrap: anywhere;
+  }
+  .freight-ledger-row td strong {
+    font-weight: 600;
+  }
+  .freight-money {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .freight-record-link,
+  .freight-review {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    text-align: start;
+    background: transparent;
+    padding: 4px 0;
+    border: 0;
+    color: var(--ledger-accent);
+    font-weight: 650;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+  .freight-record-link:hover,
+  .freight-review:hover {
+    text-decoration: underline;
+  }
+  .freight-record-link[aria-expanded="true"] svg {
+    transform: rotate(180deg);
+  }
+  .freight-review {
+    font-size: 12px;
+  }
+  .freight-status {
+    display: inline-block;
+    padding: 3px 7px;
+    border-radius: 4px;
+    background: #f0f2f5;
+    color: #4d5c6b;
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .freight-status[data-state="部分付款"] {
+    background: #fcf2df;
+    color: #765619;
+  }
+  .freight-status[data-state="已审核"],
+  .freight-status[data-state="已付"] {
+    background: #eaf4ed;
+    color: #326648;
+  }
+  .freight-detail-body {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 20px 32px;
+    white-space: normal;
+    padding-block: 8px;
+    text-align: start;
+  }
+  .freight-detail-body section {
+    min-width: 0;
+  }
+  .freight-detail-body h3 {
+    font-size: 15px;
+    margin: 0 0 8px;
+  }
+  .freight-detail-body p,
+  .freight-detail-body ul,
+  .freight-detail-body details {
+    margin: 8px 0;
+  }
+  .freight-detail-list {
+    margin: 0;
+    display: grid;
+    gap: 5px;
+    color: var(--muted);
+  }
+  .freight-detail-list > div {
+    display: flex;
+    gap: 10px;
+    justify-content: space-between;
+  }
+  .freight-detail-list dd {
+    margin: 0;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+  }
+  .freight-detail-body .trade-form {
+    margin: 10px 0;
+  }
+  .freight-detail-body input[type="file"] {
+    max-width: 100%;
+  }
+  .freight-ledger-detail {
+    background: #f6f9f8;
+  }
+  .freight-detail-body details summary {
+    color: var(--ledger-accent);
+    cursor: pointer;
+  }
+  .freight-detail-list + button,
+  .freight-approval {
+    margin-top: 12px;
+  }
+  .freight-overlay .freight-editor {
+    width: min(840px, calc(100vw - 32px));
+    max-height: min(90dvh, 900px);
+    max-width: none;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+  }
+  .freight-editor .modal-head,
+  .freight-editor .modal-actions {
+    flex: none;
+    background: var(--surface);
+  }
+  .freight-editor .modal-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    padding: 16px 26px;
+    margin: 0;
+    border-top: 1px solid var(--line);
+  }
+  .freight-editor .modal-body {
+    overflow: auto;
+    min-height: 0;
+    padding: 18px 26px 24px;
+  }
+  .freight-fields {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px 22px;
+  }
+  .freight-fields label {
+    display: grid;
+    gap: 6px;
+    align-content: start;
+    margin: 0;
+    min-width: 0;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .freight-fields :is(input, select, textarea) {
+    width: 100%;
+    min-width: 0;
+    min-height: 40px;
+    padding: 9px 10px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    font: inherit;
+    color: var(--ink);
+    background: white;
+  }
+  .freight-fields textarea {
+    min-height: 64px;
+    resize: vertical;
+  }
+  .freight-fields .freight-total,
+  .freight-fields .freight-error {
+    grid-column: 1 / -1;
+  }
+  .freight-total {
+    display: flex;
+    justify-content: space-between;
+    margin: 0;
+    border-top: 1px solid var(--line);
+    padding-top: 14px;
+    font-size: 14px;
+  }
+  .freight-error {
+    color: #a72a2a;
+    margin: 0;
+  }
+  @container (max-width: 760px) {
+    .freight-ledger .freight-table {
+      width: 100%;
+      min-width: 0;
+    }
+    .freight-table thead {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    .freight-table,
+    .freight-table tbody {
+      display: block;
+    }
+    .freight-ledger-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 18px;
+      padding: 16px;
+      border-bottom: 1px solid var(--line);
+    }
+    .ledger-panel .freight-table .freight-ledger-row td {
+      display: block;
+      padding: 0;
+      border: 0;
+      text-align: start;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+    .freight-ledger-row td::before {
+      content: attr(data-label);
+      display: block;
+      color: var(--muted);
+      font-size: 11px;
+      margin-bottom: 2px;
+    }
+    .freight-ledger-detail,
+    .freight-ledger-detail > td {
+      display: block;
+    }
+    .freight-detail-body {
+      grid-template-columns: 1fr;
+    }
+  }
+  @media (max-width: 620px) {
+    .freight-overlay .freight-editor {
+      width: calc(100vw - 16px);
+      max-height: 92dvh;
+    }
+    .freight-editor .modal-actions,
+    .freight-editor .modal-body {
+      padding: 12px 16px;
+    }
+    .freight-fields {
+      grid-template-columns: 1fr;
+      gap: 12px;
+    }
+  }
+}

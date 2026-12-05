@@ -182,6 +182,38 @@ async function verifySupplierAdvance(owner) {
   await owner.setViewportSize(previous);
 }
 
+async function ledgerAmount(page, label, currency, expected) {
+  const metric = page
+    .locator(".ledger-metric")
+    .filter({ has: page.getByText(label, { exact: true }) });
+  const expectedText = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(expected);
+  const amount = metric
+    .locator(".ledger-amount")
+    .filter({ has: page.getByText(currency, { exact: true }) });
+  await amount.getByText(expectedText, { exact: true }).waitFor();
+}
+
+async function captureLedger(page, root, name) {
+  const original = page.viewportSize();
+  try {
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      assert(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+        name + " overflows at " + width,
+      );
+      await page.screenshot({ path: join(root, name + "-" + width + ".png") });
+    }
+  } finally {
+    await page.setViewportSize(original);
+  }
+}
+
 async function reconcileCards(p) {
   let n = 0;
   const nav = (s) => navigate(p, s);
@@ -228,7 +260,6 @@ async function reconcileCards(p) {
     "订单履约",
     "库存台账",
     "合同档案",
-    "客户回款",
     "我的待办",
     "客户管理",
   ]) {
@@ -238,41 +269,34 @@ async function reconcileCards(p) {
         .locator(".tabs")
         .getByRole("button", { name: "待处理", exact: true })
         .click();
-    for (const curr of s === "客户回款" ? ["CNY", "USD"] : ["CNY"]) {
-      if (s === "客户回款") await p.getByLabel("回款币种").selectOption(curr);
-      for (const card of await p.locator(".crm-stat").all()) {
-        const val = await card.locator("strong").innerText(),
-          title = await card.locator(".stat-label").innerText();
-        await card.click();
-        if (s === "客户管理") {
-          assert.equal(await p.locator("main tbody tr").count(), num(val));
-          n++;
-          continue;
-        }
-        const dialog = p.getByRole("dialog");
-        await dialog.waitFor();
-        const rr = await cells(dialog);
-        if (title.includes("实物 / 预留")) {
-          const [physical, reserved] = val.split("/").map(num);
-          assert.equal(
-            physical,
-            rr.reduce((s, r) => s + num(r[1]), 0),
-          );
-          assert.equal(
-            reserved,
-            rr.reduce((s, r) => s + num(r[2]), 0),
-          );
-        } else if (s === "客户回款" && !title.includes("线索"))
-          assert(
-            Math.abs(num(val) - rr.reduce((s, r) => s + num(r[1]), 0)) < 0.01,
-          );
-        else assert.equal(num(val), rr.length, title);
+    for (const card of await p.locator(".crm-stat").all()) {
+      const val = await card.locator("strong").innerText(),
+        title = await card.locator(".stat-label").innerText();
+      await card.click();
+      if (s === "客户管理") {
+        assert.equal(await p.locator("main tbody tr").count(), num(val));
         n++;
-        await dialog.press("Escape");
+        continue;
       }
+      const dialog = p.getByRole("dialog");
+      await dialog.waitFor();
+      const rr = await cells(dialog);
+      if (title.includes("实物 / 预留")) {
+        const [physical, reserved] = val.split("/").map(num);
+        assert.equal(
+          physical,
+          rr.reduce((s, r) => s + num(r[1]), 0),
+        );
+        assert.equal(
+          reserved,
+          rr.reduce((s, r) => s + num(r[2]), 0),
+        );
+      } else assert.equal(num(val), rr.length, title);
+      n++;
+      await dialog.press("Escape");
     }
   }
-  assert.equal(n, 41);
+  assert.equal(n, 35);
 }
 
 test(
@@ -616,24 +640,68 @@ test(
           .count(),
         0,
       );
-      await button(owner, "登记或编辑海运费").click();
-      const voyage = owner.locator("form.trade-form");
+      await button(owner, "新增海运记录").click();
+      const voyage = owner.getByRole("dialog", { name: "新增海运记录" });
       for (const [label, value] of [
-        ["货代", "Fixture Forwarder"],
+        ["货代公司", "Fixture Forwarder"],
         ["工作号", "JOB-660"],
         ["货代发票号", "FORWARDER-690"],
-        ["预计起运", "2026-02-01"],
-        ["预计到达", "2026-02-15"],
+        ["开航日期", "2026-02-01"],
+        ["到港日期", "2026-02-15"],
         ["运费", "140"],
         ["关税", "20"],
       ])
         await voyage.getByLabel(label, { exact: true }).fill(value);
+      const handler = voyage.getByLabel("负责销售人员");
+      await handler.selectOption({ index: 1 });
       await voyage.getByLabel("币种").selectOption("USD");
-      await voyage.getByRole("button", { name: "保存", exact: true }).click();
-      const freight = owner
-        .locator(".ocean-record")
+      await captureLedger(owner, root, "freight-create");
+      await voyage
+        .getByRole("button", { name: "保存海运记录", exact: true })
+        .click();
+      await voyage.waitFor({ state: "hidden" });
+      const freightRow = owner
+        .locator(".freight-ledger-row")
         .filter({ hasText: "JOB-660" });
-      await freight.locator("summary").first().click();
+      await freightRow.waitFor();
+      await ledgerAmount(owner, "海运费用总额", "USD", 160);
+      const searchFreight = owner.getByLabel("搜索海运记录");
+      async function exportedFreights() {
+        const href = await owner
+          .getByRole("link", { name: "导出 CSV", exact: true })
+          .getAttribute("href");
+        const response = await owner.request.get(
+          new URL(href, owner.url()).href,
+        );
+        assert.equal(response.status(), 200);
+        assert.match(response.headers()["content-type"], /text\/csv/);
+        return (await response.text()).trim().split(/\r?\n/);
+      }
+      await searchFreight.fill("absent-work-number");
+      await freightRow.waitFor({ state: "hidden" });
+      assert.equal(
+        (await exportedFreights()).length,
+        1,
+        "filtered empty CSV contains only its header",
+      );
+      await searchFreight.fill("JOB-660");
+      await owner.getByLabel("货代筛选").selectOption("Fixture Forwarder");
+      await owner.getByLabel("状态筛选").selectOption("approved");
+      assert.equal(
+        (await exportedFreights()).length,
+        1,
+        "pending charge excluded by approval filter",
+      );
+      await owner.getByLabel("状态筛选").selectOption("pending");
+      const exported = await exportedFreights();
+      assert.equal(exported.length, 2);
+      assert.match(exported[1], /JOB-660/);
+      await owner.getByLabel("状态筛选").selectOption("");
+      await captureLedger(owner, root, "freight-ledger");
+      await freightRow
+        .getByRole("button", { name: "Fixture Forwarder" })
+        .click();
+      const freight = owner.locator(".freight-ledger-detail");
       await freight.getByRole("button", { name: "确认并锁定海运费" }).click();
       await freight.getByText("登记付款", { exact: true }).click();
       for (const [ref, amt, balance] of [
@@ -649,6 +717,7 @@ test(
           .getByText("待付 USD " + balance, { exact: true })
           .waitFor();
         await freight.getByText(new RegExp(ref)).waitFor();
+        await ledgerAmount(owner, "已付", "USD", 160 - Number(balance));
       }
       assert.equal(
         await freight.getByText("登记付款", { exact: true }).count(),
@@ -699,10 +768,11 @@ test(
           .count(),
         0,
       );
-      await freightManager
-        .getByText("还没有海运费记录。", { exact: true })
-        .waitFor();
-      assert.equal(await freightManager.locator(".ocean-record").count(), 0);
+      await freightManager.getByText("暂无海运记录", { exact: true }).waitFor();
+      assert.equal(
+        await freightManager.locator(".freight-ledger-row").count(),
+        0,
+      );
       await employee.getByRole("button", { name: "编辑授权" }).click();
       await employee.locator('select[name="freight"]').selectOption("no");
       await employee.getByRole("button", { name: "保存", exact: true }).click();
@@ -1028,9 +1098,26 @@ test(
         await owner.locator(".modal form").waitFor({ state: "hidden" });
         await nav(owner, "客户回款");
         await button(owner, "回款流水").click();
+        await owner.getByLabel("回款币种").selectOption("CNY");
+        await owner
+          .getByLabel("回款视图", { exact: true })
+          .selectOption("pending");
+        await owner.getByLabel("搜索回款流水").fill(ref);
+        await ledgerAmount(owner, "待核实线索", "CNY", Number(value));
+        if (ref === "FICTION-DEPOSIT") {
+          await captureLedger(owner, root, "receipt-ledger");
+          await button(owner, "订单应收").click();
+          await owner.getByLabel("搜索订单应收").waitFor();
+          await button(owner, "回款流水").click();
+        }
         await button(owner, "核实到账").click();
         await button(owner, "确认核实到账并核销").click();
         await owner.locator(".modal").waitFor({ state: "hidden" });
+        await owner.getByLabel("回款视图", { exact: true }).selectOption("all");
+        await owner.getByLabel("搜索回款流水").fill("");
+        const applied = ref === "FICTION-BALANCE" ? 4800 : Number(value);
+        await ledgerAmount(owner, "已核实到账", "CNY", applied);
+        await ledgerAmount(owner, "有效核销", "CNY", applied);
       }
       await receipt("1440", "FICTION-REVERSE");
       await order(mgr);

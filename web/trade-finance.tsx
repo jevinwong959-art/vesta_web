@@ -1,6 +1,10 @@
-import { useTradeLanguage, errorText, type TradeError } from "./trade-language";
+import { Attachment } from "./trade-attachment";
+export { Attachment } from "./trade-attachment";
+import { useTradeLanguage } from "./trade-language";
 import React, { useState } from "react";
 import { TradeForm, type Execute, type Entry, type Field } from "./trade-forms";
+
+const FreightLedger = React.lazy(() => import("./freight-ledger"));
 export const currencies: [string, string][] = [
   ["CNY", "CNY"],
   ["USD", "USD"],
@@ -10,87 +14,6 @@ export const options = (
   field: string = "name",
 ): [string, string][] =>
   rows.map((r) => [r.id, r[field] ? r[field] + " · " + r.id : r.id]);
-export function Attachment({
-  kind,
-  row,
-  run,
-}: {
-  kind: string;
-  row: Entry;
-  run: Execute;
-}) {
-  const T = useTradeLanguage();
-  const [error, setError] = useState<TradeError | null>(null);
-  const files: Entry[] =
-    row.attachments ?? (row.attachment ? [row.attachment] : []);
-  return (
-    <div>
-      {files.map((file) => (
-        <p key={file.id}>
-          <a
-            href={
-              "/api/v1/trade/" +
-              kind +
-              "/" +
-              row.id +
-              "/file?fileId=" +
-              encodeURIComponent(file.id)
-            }
-          >
-            {file.name}
-          </a>
-        </p>
-      ))}
-      <label>
-        {T("附 PDF", "Attach PDF")}{" "}
-        <input
-          type="file"
-          accept="application/pdf"
-          onChange={async (e) => {
-            const file = e.target.files?.[0];
-            if (!file) return;
-            try {
-              if (file.size > 5 * 1024 * 1024)
-                throw Object.assign(Error("请选择 5MB 内 PDF"), {
-                  english: "Choose a PDF up to 5 MB.",
-                });
-              const content = await new Promise<string>((ok, no) => {
-                const reader = new FileReader();
-                reader.onload = () => ok(String(reader.result).split(",")[1]);
-                reader.onerror = () =>
-                  no(
-                    Object.assign(Error("文件读取失败，请重新选择。"), {
-                      english: "The file could not be read. Select it again.",
-                    }),
-                  );
-                reader.readAsDataURL(file);
-              });
-              await run(kind === "tasks" ? "task-file" : "trade-file", {
-                id: row.id,
-                kind,
-                name: file.name,
-                content,
-              });
-              setError(null);
-            } catch (err) {
-              setError(err as TradeError);
-            }
-          }}
-        />
-      </label>
-      {error && <span role="alert">{errorText(error, T)}</span>}
-    </div>
-  );
-}
-function chargeTotal(values: Entry, keys: string[]) {
-  if (!keys.some((k) => values[k] !== "" && values[k] !== undefined))
-    return Number(values.amount || 0);
-  return (
-    keys.reduce((sum, k) => sum + Math.round(Number(values[k] || 0) * 100), 0) /
-    100
-  );
-}
-
 type Balance = {
   company: string;
   currency: string;
@@ -173,63 +96,32 @@ function SupplierBalances({
     </section>
   );
 }
-function OceanBalances({ freights }: { freights: Entry[] }) {
-  const T = useTradeLanguage();
-  if (!freights.length) return null;
-  return (
-    <section className="finance-balances">
-      <h2>{T("海运费余额", "Freight balances")}</h2>
-      {["CNY", "USD"].map((currency) => {
-        const rows = freights.filter((f) => f.currency === currency);
-        if (!rows.length) return null;
-        const total = rows.reduce(
-          (sum, r) => sum + Math.round(r.amount * 100),
-          0,
-        );
-        const paid = rows.reduce((sum, r) => sum + Math.round(r.paid * 100), 0);
-        return (
-          <article key={currency}>
-            <strong>{currency}</strong>
-            <dl>
-              {[
-                [T("费用合计", "Total charges"), total],
-                [T("已付", "Paid"), paid],
-                [T("待付", "Outstanding"), total - paid],
-              ].map(([label, n]) => (
-                <div key={label}>
-                  <dt>{label}</dt>
-                  <dd>{(Number(n) / 100).toFixed(2)}</dd>
-                </div>
-              ))}
-            </dl>
-          </article>
-        );
-      })}
-    </section>
-  );
-}
-export function Finance({
-  ocean,
-  target,
-  data,
-  run,
-  user,
-}: {
+type FinanceProps = {
   data: Record<string, Entry[]>;
   run: Execute;
   user: Entry;
   target: { kind: string; id: string } | null;
   ocean: boolean;
-}) {
+};
+export function Finance({ ocean, ...props }: FinanceProps) {
+  const T = useTradeLanguage();
+  if (!ocean) return <SupplierFinance {...props} />;
+  return (
+    <React.Suspense
+      fallback={
+        <p role="status">{T("正在读取海运台账…", "Loading freight ledger…")}</p>
+      }
+    >
+      <FreightLedger {...props} />
+    </React.Suspense>
+  );
+}
+function SupplierFinance({ data, run, target }: Omit<FinanceProps, "ocean">) {
   const T = useTradeLanguage();
   const access = data.tradeAccess?.[0] || {},
     [query, setQuery] = useState(target?.id || ""),
-    [status, setStatus] = useState(""),
-    [freightId, setFreight] = useState("");
-  const [tab, setTab] = useState(
-    target?.kind || (ocean ? "freights" : "bills"),
-  );
-  const [approvalError, setApprovalError] = useState<TradeError | null>(null);
+    [status, setStatus] = useState("");
+  const [tab, setTab] = useState(target?.kind || "bills");
   const searchField = React.useRef<HTMLInputElement>(null);
   const finance = !!access.finance;
   const [creating, setCreating] = useState(false);
@@ -258,27 +150,13 @@ export function Finance({
   const names: Record<string, string> = {
     bills: T("供应商账单", "Supplier bills"),
     remittances: T("汇款记录", "Remittances"),
-    freights: T("海运费", "Ocean freight"),
-    freightPayments: T("付款记录", "Payments"),
   };
   const createLabels: Record<string, string> = {
     bills: T("新增供应商账单", "Add supplier bill"),
     remittances: T("新增汇款分摊", "Record remittance"),
-    freightPayments: T("新增海运付款", "Record freight payment"),
-    freights: T("登记或编辑海运费", "Add or edit freight charges"),
   };
   const rows = data[tab] || [],
-    bills = data.bills || [],
-    freights = data.freights || [],
-    old = freights.find((f) => f.id === freightId);
-  const staffName = (id: string) =>
-    data.tradeStaff?.find((s) => s.id === id)?.name || id;
-  const chargeLabels: Record<string, string> = {
-    freight: T("运费", "Freight"),
-    duty: T("关税", "Duty"),
-    inspection: T("查验费", "Inspection"),
-    port: T("港前费", "Pre-port charges"),
-  };
+    bills = data.bills || [];
   const selectedBills = bills.filter(
     (b) => selectedIds.includes(b.id) && b.amount > b.paid,
   );
@@ -293,23 +171,15 @@ export function Finance({
       "搜索收款方或付款参考号",
       "Search payee or payment reference",
     ),
-    freights: T(
-      "搜索货代、工作号或提单号",
-      "Search forwarder, job or bill of lading",
-    ),
-    freightPayments: T("搜索付款参考号", "Search payment reference"),
   };
   const emptyLabels: Record<string, string> = {
     bills: T("还没有供应商账单。", "No supplier bills yet."),
     remittances: T("还没有汇款记录。", "No remittances yet."),
-    freights: T("还没有海运费记录。", "No freight charges yet."),
-    freightPayments: T("还没有海运付款记录。", "No freight payments yet."),
   };
   const switchView = (next: string) => {
     setTab(next);
     setStatus("");
     setQuery("");
-    setApprovalError(null);
     setCreating(false);
     setPrefill([]);
     setSelectedIds([]);
@@ -336,53 +206,18 @@ export function Finance({
     curr,
     amount,
   ];
-  const freightFields: Field[] = [
-    { key: "forwarder", label: T("货代", "Forwarder") },
-    { key: "workNo", label: T("工作号", "Job number") },
-    ...Object.entries({
-      carrier: T("船公司", "Shipping line"),
-      blNo: T("提单号", "Bill of lading"),
-      origin: T("起运港", "Origin port"),
-      destination: T("目的港", "Destination port"),
-      container: T("柜型／数量", "Container type / count"),
-      containerNumber: T("柜号", "Container numbers"),
-      invoice: T("货代发票号", "Forwarder invoice"),
-      notes: T("备注", "Notes"),
-    }).map(([key, label]) => ({ key, label, optional: true })),
-    { key: "etd", label: T("预计起运", "Estimated departure"), type: "date" },
-    { key: "eta", label: T("预计到达", "Estimated arrival"), type: "date" },
-    {
-      key: "handler",
-      label: T("负责人", "Assignee"),
-      choices: options(
-        (data.tradeStaff || []).filter((s) => finance || s.id === user.id),
-      ),
-    },
-    curr,
-    ...Object.entries(chargeLabels).map(([key, label]) => ({
-      key,
-      label,
-      type: "number",
-      optional: true,
-    })),
-    ...(old && !old.charges ? [amount] : []),
-  ];
   return (
     <section className="card trade-panel">
-      {ocean ? (
-        <OceanBalances freights={freights} />
-      ) : (
-        <SupplierBalances
-          bills={bills}
-          transfers={data.remittances || []}
-          onSelect={(company, currency) => {
-            setAccount({ company, currency });
-            setQuery("");
-            setStatus("");
-            setSelectedIds([]);
-          }}
-        />
-      )}
+      <SupplierBalances
+        bills={bills}
+        transfers={data.remittances || []}
+        onSelect={(company, currency) => {
+          setAccount({ company, currency });
+          setQuery("");
+          setStatus("");
+          setSelectedIds([]);
+        }}
+      />
       {account && (
         <p>
           {account.company} · {account.currency}{" "}
@@ -391,14 +226,13 @@ export function Finance({
           </button>
         </p>
       )}
-      {approvalError && <p role="alert">{errorText(approvalError, T)}</p>}
       <div
         className="trade-views"
         role="group"
         aria-label={T("财务视图", "Finance views")}
       >
         {Object.entries(names)
-          .filter(([k]) => ocean === k.startsWith("freight"))
+
           .map(([k, n]) => (
             <button
               aria-pressed={tab === k}
@@ -412,7 +246,7 @@ export function Finance({
               {n}
             </button>
           ))}
-        {(finance || tab === "freights") && (
+        {finance && (
           <button
             className="btn primary ledger-create"
             aria-expanded={creating}
@@ -425,7 +259,7 @@ export function Finance({
           </button>
         )}
       </div>
-      {creating && (finance || tab !== "freightPayments") && (
+      {creating && finance && (
         <div
           key={tab}
           className={tab === "bills" ? "trade-invoice" : undefined}
@@ -452,62 +286,6 @@ export function Finance({
               save={(v) => run("bill-create", v)}
             />
           )}
-          {tab === "freights" && (
-            <>
-              <select
-                aria-label={T("待编辑费用", "Freight charge to edit")}
-                value={freightId}
-                onChange={(e) => setFreight(e.target.value)}
-              >
-                <option value="">
-                  {T("新建海运费", "New freight charge")}
-                </option>
-                {freights
-                  .filter((f) => !f.approvedBy)
-                  .map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.forwarder} · {f.workNo}
-                    </option>
-                  ))}
-              </select>
-              <TradeForm
-                key={freightId}
-                title={T("航次与费用", "Voyage and charges")}
-                fields={freightFields.map((f) => ({
-                  ...f,
-                  value:
-                    (Object.hasOwn(chargeLabels, f.key)
-                      ? old?.charges?.[f.key]
-                      : old?.[f.key]) ?? (f.key === "handler" ? user.id : ""),
-                }))}
-                preview={(v) => (
-                  <p>
-                    {T("费用合计", "Total charge")} {v.currency}{" "}
-                    {chargeTotal(v, Object.keys(chargeLabels)).toFixed(2)}
-                  </p>
-                )}
-                save={(v) => {
-                  const itemized = Object.keys(chargeLabels).some(
-                    (k) => v[k] !== "",
-                  );
-                  return run("freight-save", {
-                    ...v,
-                    amount: itemized ? undefined : v.amount,
-                    id: freightId || undefined,
-                    charges:
-                      itemized || !old
-                        ? Object.fromEntries(
-                            Object.keys(chargeLabels).map((k) => [
-                              k,
-                              Number(v[k] || 0),
-                            ]),
-                          )
-                        : undefined,
-                  });
-                }}
-              />
-            </>
-          )}
           {tab === "remittances" && (
             <Remittance
               suppliers={suppliers}
@@ -515,34 +293,6 @@ export function Finance({
               bills={bills}
               common={common}
               run={run}
-            />
-          )}
-          {tab === "freightPayments" && finance && (
-            <TradeForm
-              title={T(
-                "登记已确认海运费的付款",
-                "Record a payment for approved freight",
-              )}
-              fields={[
-                {
-                  key: "id",
-                  label: T("海运费", "Ocean freight"),
-                  choices: freights
-                    .filter((f) => f.approvedBy && f.paid < f.amount)
-                    .map((f) => [
-                      f.id,
-                      f.forwarder +
-                        " · " +
-                        f.workNo +
-                        " · " +
-                        f.currency +
-                        " " +
-                        (f.amount - f.paid).toFixed(2),
-                    ]),
-                },
-                ...common,
-              ]}
-              save={(v) => run("freight-pay", v)}
             />
           )}
         </div>
@@ -557,7 +307,7 @@ export function Finance({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
-          {["freights", "bills"].includes(tab) && (
+          {tab === "bills" && (
             <select
               aria-label={T("付款状态", "Payment status")}
               value={status}
@@ -636,12 +386,7 @@ export function Finance({
       {visibleRows.map((r) => {
         const state = paymentState(r);
         return (
-          <div
-            key={r.id}
-            className={
-              "payable-record " + (ocean ? "ocean-record" : "supplier-record")
-            }
-          >
+          <div key={r.id} className="payable-record supplier-record">
             {tab === "bills" && r.paid < r.amount && (
               <input
                 type="checkbox"
@@ -667,35 +412,14 @@ export function Finance({
               <summary>
                 <span className="ledger-row">
                   <strong>
-                    {[
-                      r.company || r.forwarder,
-                      (tab === "freights" ? r.workNo : r.invoice) ||
-                        r.reference,
-                    ]
+                    {[r.company, r.invoice || r.reference]
                       .filter(Boolean)
                       .join(" · ")}
                   </strong>
                   {r.paid !== undefined ? (
                     <span className="ledger-facts">
-                      {tab === "freights" && (
-                        <>
-                          <span>
-                            {r.origin || "—"} → {r.destination || "—"}
-                          </span>
-                          <span>
-                            {T("起运", "ETD")} {r.etd} · {staffName(r.handler)}
-                          </span>
-                          <span>
-                            {T("总额", "Total")} {r.currency}{" "}
-                            {Number(r.amount).toFixed(2)}
-                          </span>
-                        </>
-                      )}
                       <span>
-                        {tab === "bills"
-                          ? T("到期日", "Due")
-                          : T("预计到港", "ETA")}{" "}
-                        {r.due || r.eta || "—"}
+                        {T("到期日", "Due")} {r.due || r.eta || "—"}
                       </span>
                       <span>
                         {T("已付", "Paid")} {r.currency}{" "}
@@ -705,13 +429,7 @@ export function Finance({
                         {T("待付", "Outstanding")} {r.currency}{" "}
                         {(r.amount - r.paid).toFixed(2)}
                       </b>
-                      <span>
-                        {state && T(state, paidLabels[state])}
-                        {tab === "freights" &&
-                          (r.approvedBy
-                            ? T(" · 已审批", " · Approved")
-                            : T(" · 待审批", " · Awaiting approval"))}
-                      </span>
+                      <span>{state && T(state, paidLabels[state])}</span>
                     </span>
                   ) : (
                     <span className="ledger-facts">
@@ -744,21 +462,13 @@ export function Finance({
               )}
               {!!r.allocations?.length && (
                 <section className="finance-allocations">
-                  <h3>
-                    {ocean
-                      ? T("付款对应工作号", "Freight job paid")
-                      : T("发票分摊明细", "Invoice allocations")}
-                  </h3>
+                  <h3>{T("发票分摊明细", "Invoice allocations")}</h3>
                   <dl>
                     {r.allocations.map((a: Entry, index: number) => {
-                      const linked = (ocean ? freights : bills).find(
-                        (doc) => doc.id === a.id,
-                      );
+                      const linked = bills.find((doc) => doc.id === a.id);
                       return (
                         <div key={a.id + "/" + index}>
-                          <dt>
-                            {(ocean ? linked?.workNo : linked?.invoice) || a.id}
-                          </dt>
+                          <dt>{linked?.invoice || a.id}</dt>
                           <dd>
                             {r.currency} {Number(a.amount).toFixed(2)}
                           </dd>
@@ -797,132 +507,6 @@ export function Finance({
                     )}
                   </p>
                 ))}
-              {tab === "freights" && (
-                <>
-                  {[
-                    {
-                      title: T("运输资料", "Voyage details"),
-                      fields: [
-                        [
-                          T("船公司 / 提单", "Carrier / B/L"),
-                          [r.carrier, r.blNo].filter(Boolean).join(" · "),
-                        ],
-                        [
-                          T("航线", "Route"),
-                          [r.origin, r.destination].filter(Boolean).join(" → "),
-                        ],
-                        [T("起运 / 到港", "ETD / ETA"), r.etd + " → " + r.eta],
-                        [T("负责人", "Assignee"), staffName(r.handler)],
-                        [
-                          T("柜型 / 柜号", "Container / number"),
-                          [r.container, r.containerNumber]
-                            .filter(Boolean)
-                            .join(" · "),
-                        ],
-                        [T("货代发票号", "Forwarder invoice"), r.invoice],
-                        [T("备注", "Notes"), r.notes],
-                      ],
-                    },
-                    {
-                      title: T("费用明细", "Charge breakdown"),
-                      fields: r.charges
-                        ? Object.entries(chargeLabels).map(([k, v]) => [
-                            v,
-                            r.currency + " " + Number(r.charges[k]).toFixed(2),
-                          ])
-                        : [
-                            [
-                              T(
-                                "历史总价（未拆分）",
-                                "Historical unitemized total",
-                              ),
-                              r.currency + " " + Number(r.amount).toFixed(2),
-                            ],
-                          ],
-                    },
-                  ].map((group) => (
-                    <section key={group.title}>
-                      <h3>{group.title}</h3>
-                      <dl className="finance-detail-grid">
-                        {group.fields.map(([label, value]) => (
-                          <div key={label}>
-                            <dt>{label}</dt>
-                            <dd>{value || "—"}</dd>
-                          </div>
-                        ))}
-                      </dl>
-                    </section>
-                  ))}
-                </>
-              )}
-              {tab === "freights" && !r.approvedBy && user.role === "owner" && (
-                <div className="trade-preview">
-                  <dl className="trade-decision">
-                    <div className="trade-decision-primary">
-                      <dt>{T("待锁定海运费", "Freight charge to lock")}</dt>
-                      <dd>
-                        {r.currency} {Number(r.amount).toFixed(2)}
-                      </dd>
-                    </div>
-                    <div>
-                      <dt>{T("货代 / 工作号", "Forwarder / job number")}</dt>
-                      <dd>
-                        {r.forwarder} · {r.workNo}
-                      </dd>
-                    </div>
-                  </dl>
-                  <p>
-                    {T(
-                      "确认后航次与费用将锁定，随后可分次登记付款。",
-                      "Approval locks the voyage and charge and enables payment in instalments.",
-                    )}
-                  </p>
-                  <button
-                    className="btn"
-                    onClick={() =>
-                      run("freight-approve", {
-                        id: r.id,
-                        expected: r,
-                      })
-                        .then(() => setApprovalError(null))
-                        .catch(setApprovalError)
-                    }
-                  >
-                    {T("确认并锁定海运费", "Approve and lock freight charge")}
-                  </button>
-                </div>
-              )}
-              {tab === "freights" && (
-                <>
-                  <h3>{T("付款记录", "Payments")}</h3>
-                  {(data.freightPayments || [])
-                    .filter((p) =>
-                      p.allocations?.some((a: Entry) => a.id === r.id),
-                    )
-                    .map((p) => (
-                      <p key={p.id}>
-                        {p.date} · {p.reference} · {p.currency}{" "}
-                        {Number(p.amount).toFixed(2)}
-                      </p>
-                    ))}
-                  {finance && r.approvedBy && r.paid < r.amount && (
-                    <details>
-                      <summary>{T("登记付款", "Record payment")}</summary>
-                      <TradeForm
-                        title={T("海运付款", "Freight payment")}
-                        fields={common.filter((f) => f.key !== "currency")}
-                        save={(v) =>
-                          run("freight-pay", {
-                            ...v,
-                            id: r.id,
-                            currency: r.currency,
-                          })
-                        }
-                      />
-                    </details>
-                  )}
-                </>
-              )}
               <Attachment kind={tab} row={r} run={run} />
             </details>
           </div>

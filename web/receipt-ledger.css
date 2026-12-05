@@ -1,0 +1,96 @@
+.receipt-ledger .tabs {
+  margin: 0;
+}
+.receipt-ledger .ledger-scroll {
+  max-width: 100%;
+}
+.receipt-ledger .records-grid {
+  width: 100%;
+}
+.receipt-ledger .records-grid td:not(:first-child) {
+  font-variant-numeric: tabular-nums;
+}
+.receipt-ledger .records-grid :is(th, td):nth-child(n + 4):nth-child(-n + 6) {
+  text-align: end;
+  white-space: nowrap;
+}
+.receipt-ledger .receipt-row-actions {
+  gap: 5px;
+}
+.receipt-ledger .records-grid .sub {
+  max-width: 24em;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 760px) {
+  .receipt-ledger .records-grid {
+    min-width: 760px;
+  }
+}
+@container (max-width: 640px) {
+  .receipt-ledger .ledger-scroll {
+    overflow: visible;
+  }
+  .receipt-ledger .records-grid {
+    display: block;
+    min-width: 0;
+    border: 0;
+  }
+  .receipt-ledger .records-grid thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+  }
+  .receipt-ledger .records-grid tbody {
+    display: block;
+  }
+  .receipt-ledger .records-grid tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px 14px;
+    padding: 15px var(--ledger-gutter);
+    border-top: 1px solid var(--line);
+  }
+  .receipt-ledger .ledger-panel .records-grid tbody td {
+    display: block;
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    text-align: start;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .receipt-ledger .records-grid td:not(:first-child)::before {
+    content: attr(data-label);
+    display: block;
+    margin-bottom: 4px;
+    font-size: 11px;
+    color: var(--muted);
+    font-weight: 500;
+  }
+  .receipt-ledger .records-grid td:first-child {
+    grid-column: 1 / -1;
+  }
+  .receipt-ledger .records-grid td:nth-child(4) {
+    grid-row: 2;
+    grid-column: 1;
+    font-weight: 650;
+    font-size: 16px;
+  }
+  .receipt-ledger .records-grid td:nth-child(7) {
+    grid-row: 2;
+    grid-column: 2;
+  }
+  .receipt-ledger .records-grid td:nth-child(8) {
+    grid-column: 1 / -1;
+  }
+  .receipt-ledger
+    .records-grid
+    td:nth-child(8):has(.receipt-row-actions:empty) {
+    display: none;
+  }
+  .receipt-ledger .records-grid td[data-action]::before {
+    display: none;
+  }
+}

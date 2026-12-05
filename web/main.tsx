@@ -1,4 +1,5 @@
 import Decimal from "decimal.js";
+import type { ReceiptAction, ReceiptView } from "./receipt-ledger";
 import { WorkspaceNavigation } from "./workspace-navigation";
 
 import { useRequestDraft } from "./request-draft";
@@ -75,6 +76,8 @@ import {
   notificationTitle,
   notificationEntity,
 } from "./workspace";
+
+const ReceiptLedger = React.lazy(() => import("./receipt-ledger"));
 
 type Row = { id: string; [key: string]: any };
 type User = {
@@ -254,10 +257,12 @@ function Session({ end }: { end: () => void }) {
     [basketUndo, setBasketUndo] = useState<any[] | null>(null),
     [aux, setAux] = useState<{ kind: string; row: Row } | null>(null),
     [printQuote, setPrintQuote] = useState<Row | null>(null),
-    [paymentTab, setPaymentTab] = useState("receivables"),
-    [receivableView, setReceivableView] = useState("all"),
-    [receiptView, setReceiptView] = useState("all"),
-    [paymentCurrency, setPaymentCurrency] = useState("CNY"),
+    [receiptView, setReceiptView] = useState<ReceiptView>({
+      tab: "ledger",
+      currency: "all",
+      ledger: { query: "", status: "all" },
+      receivables: { query: "", status: "all" },
+    }),
     [taskTab, setTaskTab] = useState("assigned"),
     [taskTarget, setTaskTarget] = useState(""),
     [adjustmentTarget, setAdjustmentTarget] = useState(false),
@@ -1201,12 +1206,12 @@ function Session({ end }: { end: () => void }) {
     const key = crypto.randomUUID();
     setDetail(null);
     setForm({
-      title: T("提交回款线索", "Record receipt"),
+      title: T("提交回款线索", "Submit payment lead"),
       allocations: o
         ? [
             {
-              order: o?.id || orderOptions[0]?.value || "",
-              amount: o ? Math.max(0, o.total - o.paid) : 0,
+              order: o.id,
+              amount: Math.max(0, o.total - o.paid),
             },
           ]
         : [],
@@ -1214,20 +1219,30 @@ function Session({ end }: { end: () => void }) {
         {
           key: "customer",
           label: T("付款客户", "Paying customer"),
-          options: customerOptions,
-          value: o?.customer,
+          options: o
+            ? customerOptions.filter((c) => c.value === o.customer)
+            : [
+                {
+                  value: "",
+                  label: T("选择付款客户", "Choose paying customer"),
+                },
+                ...customerOptions,
+              ],
+          value: o?.customer || "",
         },
         {
           key: "currency",
           label: T("币种", "Currency"),
           options: ["USD", "CNY"].map((v) => ({ value: v, label: v })),
-          value: o?.currency,
+          value:
+            o?.currency ||
+            (receiptView.currency === "all" ? "CNY" : receiptView.currency),
         },
         {
           key: "amount",
           label: T("金额", "Amount"),
           type: "number",
-          value: o ? Math.max(0, o.total - o.paid) : 0,
+          value: o ? Math.max(0, o.total - o.paid) : "",
         },
         {
           key: "receivedAt",
@@ -1267,6 +1282,54 @@ function Session({ end }: { end: () => void }) {
           allocations: v.allocations,
         }),
     });
+  }
+  function manageReceipt(action: ReceiptAction, record: Row) {
+    if (!finance) return;
+    if (action === "verify") {
+      setAux({ kind: "verify-receipt", row: record });
+      return;
+    }
+    if (action === "reverse") {
+      openForm(
+        T("回款冲正", "Reverse receipt"),
+        [{ key: "reason", label: T("冲正原因", "Reason for reversal") }],
+        "receipt-reverse",
+        { id: record.id, key: crypto.randomUUID() },
+      );
+      return;
+    }
+    const releasing = action === "unallocate";
+    const candidates = rows("orders").filter(
+      (order) =>
+        order.customer === record.customer &&
+        order.currency === record.currency &&
+        (releasing
+          ? record.allocations?.some(
+              (a: { order: string; amount: number }) =>
+                a.order === order.id && a.amount > 0,
+            )
+          : order.status === "confirmed" && order.total > order.paid),
+    );
+    openForm(
+      releasing ? T("部分冲销", "Release allocation") : T("补分配", "Allocate"),
+      [
+        {
+          key: "order",
+          label: T("订单", "Order"),
+          options: candidates.map((o) => ({ value: o.id, label: o.id })),
+        },
+        {
+          key: "amount",
+          label: T("金额", "Amount") + " · " + record.currency,
+          type: "number",
+        },
+        ...(releasing
+          ? [{ key: "reason", label: T("冲销原因", "Reason for release") }]
+          : []),
+      ],
+      releasing ? "receipt-unallocate" : "receipt-allocate",
+      { id: record.id, key: crypto.randomUUID() },
+    );
   }
   function contractUpload(order?: Row) {
     return (
@@ -1508,13 +1571,6 @@ function Session({ end }: { end: () => void }) {
     setDetail(null);
     setMobile(false);
   };
-  const allocationTotal = (r: Row) =>
-    (r.allocations || []).reduce(
-      (sum: number, a: { amount: number }) => sum + Number(a.amount),
-      0,
-    );
-  const unallocated = (r: Row) =>
-    Math.round((r.amount - allocationTotal(r)) * 100) / 100;
   const filtered = (kind: string) =>
     rows(kind).filter(
       (r) =>
@@ -1594,27 +1650,6 @@ function Session({ end }: { end: () => void }) {
     orders = rows("orders"),
     notifications = rows("notifications");
   const actionable = user && !portal ? workItems(data, user, en, today()) : [];
-  const ar = orders.filter(
-    (o) =>
-      o.currency === paymentCurrency &&
-      o.status !== "cancelled" &&
-      o.total > o.paid,
-  );
-  const balanceCard = (label: string, records: Row[]) => ({
-    label,
-    hint: "按订单原币统计",
-    value: money(
-      records.reduce((sum, r) => sum + r.total - r.paid, 0),
-      paymentCurrency,
-    ),
-    onClick: () =>
-      setSummaryDetail({
-        page,
-        label,
-        heads: ["订单", "未结余额"],
-        cells: records.map((r) => [r.id, money(r.total - r.paid, r.currency)]),
-      }),
-  });
   const summaries: Record<string, any[]> = {
     inquiries: [
       numberCard(
@@ -1725,20 +1760,6 @@ function Session({ end }: { end: () => void }) {
         "关联订单",
         orders.filter((o) => contracts.some((c) => c.order === o.id)),
         "按订单去重",
-      ),
-    ],
-    receipts: [
-      balanceCard(paymentCurrency + " · 待收余额", ar),
-      balanceCard(
-        "逾期未结金额",
-        ar.filter((o) => duePayment(o)),
-      ),
-      numberCard(
-        "待核实线索",
-        rows("receipts").filter(
-          (r) => r.currency === paymentCurrency && r.status === "pending",
-        ),
-        "按原币统计",
       ),
     ],
     notifications: [
@@ -2342,13 +2363,6 @@ function Session({ end }: { end: () => void }) {
                 {page === "quotes" &&
                   sales &&
                   btn(T("+ 新建报价", "+ New quotation"), () => quote(), true)}
-                {page === "receipts" &&
-                  (sales || finance) &&
-                  btn(
-                    T("+ 提交回款线索", "+ Submit payment lead"),
-                    () => receipt(),
-                    true,
-                  )}
               </div>
             </div>
           )}
@@ -3276,230 +3290,45 @@ function Session({ end }: { end: () => void }) {
               )}
             </section>
           )}
-          {page === "receipts" && (
-            <>
-              <div className="tabs">
-                {[
-                  ["receivables", T("订单应收", "Order receivables")],
-                  ["ledger", T("回款流水", "Payment ledger")],
-                ].map(([key, label]) => (
-                  <button
-                    key={key}
-                    className={paymentTab === key ? "active" : ""}
-                    onClick={() => setPaymentTab(key)}
-                  >
-                    {label}
-                  </button>
-                ))}
-                <select
-                  aria-label={T("回款视图", "Payment filter")}
-                  value={paymentTab === "ledger" ? receiptView : receivableView}
-                  onChange={(e) =>
-                    paymentTab === "ledger"
-                      ? setReceiptView(e.target.value)
-                      : setReceivableView(e.target.value)
-                  }
-                >
-                  <option value="all">{T("全部", "All")}</option>
-                  {paymentTab === "ledger" ? (
-                    <>
-                      <option value="pending">
-                        {T("待核实", "Pending verification")}
-                      </option>
-                      <option value="unallocated">
-                        {T("已核实待分配", "Verified, still to allocate")}
-                      </option>
-                    </>
-                  ) : (
-                    <>
-                      <option value="open">{T("未结清", "Outstanding")}</option>
-                      <option value="overdue">{T("已逾期", "Overdue")}</option>
-                    </>
-                  )}
-                </select>
-                <select
-                  aria-label={T("回款币种", "Currency")}
-                  value={paymentCurrency}
-                  onChange={(e) => setPaymentCurrency(e.target.value)}
-                >
-                  <option>CNY</option>
-                  <option>USD</option>
-                </select>
+          {page === "receipts" &&
+            sales &&
+            (!data.orders || !data.receipts || !data.customers ? (
+              <div className="card section-gap" role="status">
+                {error
+                  ? T(
+                      "未能读取回款台账。",
+                      "Could not load the payment ledger.",
+                    )
+                  : T("正在读取回款台账…", "Loading payment ledger…")}
+                {error &&
+                  btn(T("重新加载", "Retry"), () => {
+                    void load().catch((e) => setError(e.message));
+                  })}
               </div>
-              {paymentTab === "receivables" && (
-                <section className="card">
-                  <ParityTable
-                    heads={[
-                      T("订单 / 客户", "Order / Customer"),
-                      T("订单金额", "Order total"),
-                      T("已核实", "Verified"),
-                      T("余额", "Balance"),
-                      T("尾款到期", "Balance due"),
-                      T("操作", "Actions"),
-                    ]}
-                    rows={rows("orders")
-                      .filter(
-                        (o) =>
-                          o.currency === paymentCurrency &&
-                          o.status !== "cancelled" &&
-                          (receivableView === "all" ||
-                            (receivableView === "open"
-                              ? o.paid < o.total
-                              : duePayment(o))),
-                      )
-                      .map((o) => [
-                        <button className="link" onClick={() => openOrder(o)}>
-                          {o.id}
-                          <small className="sub">{customer(o.customer)}</small>
-                        </button>,
-                        money(o.total, o.currency),
-                        money(o.paid, o.currency),
-                        money(o.total - o.paid, o.currency),
-                        <span className={duePayment(o) ? "overdue" : ""}>
-                          {o.balanceDue || T("待补充", "Not recorded")}
-                        </span>,
-                        o.total > o.paid &&
-                          btn(T("提交回款线索", "Submit payment lead"), () =>
-                            receipt(o),
-                          ),
-                      ])}
-                  />
-                </section>
-              )}
-            </>
-          )}
-          {page === "receipts" && paymentTab === "ledger" && (
-            <section className="card">
-              {table(
-                [
-                  T("交易号 / 单据", "Transaction / Receipt"),
-                  T("客户", "Customer"),
-                  T("金额", "Amount"),
-                  T("拟分配 / 有效核销", "Proposed / Effective allocation"),
-                  T("待分配余额", "Available to allocate"),
-                  T("状态", "Status"),
-                  T("操作", "Actions"),
-                ],
-                rows("receipts")
-                  .filter(
-                    (r) =>
-                      r.currency === paymentCurrency &&
-                      (receiptView === "all" ||
-                        (receiptView === "unallocated"
-                          ? r.status === "verified" && unallocated(r) > 0
-                          : r.status === "pending")),
-                  )
-                  .map((r) => [
-                    <>
-                      <button
-                        className="link"
-                        onClick={() => setAux({ kind: "receipts", row: r })}
-                      >
-                        {r.transaction}
-                      </button>
-                      <small className="sub">
-                        {r.id} · {r.receivedAt || "收款日期待补充"}
-                      </small>
-                    </>,
-                    customer(r.customer),
-                    money(r.amount, r.currency),
-                    r.status === "reversed"
-                      ? "—"
-                      : (r.status === "pending"
-                          ? T("拟分配 ", "Proposed ")
-                          : T("已核销 ", "Allocated ")) +
-                        money(allocationTotal(r), r.currency),
-                    r.status === "verified"
-                      ? money(unallocated(r), r.currency)
-                      : "—",
-                    badge(r.status),
-                    <div className="actions">
-                      {finance &&
-                        r.status === "pending" &&
-                        btn(
-                          T("核实到账", "Verify receipt"),
-                          () => setAux({ kind: "verify-receipt", row: r }),
-                          true,
-                        )}
-                      {finance &&
-                        r.status === "verified" &&
-                        ["receipt-allocate", "receipt-unallocate"].map(
-                          (action) => (
-                            <React.Fragment key={action}>
-                              {btn(
-                                action === "receipt-allocate"
-                                  ? T("补分配", "Allocate")
-                                  : T("部分冲销", "Release allocation"),
-                                () =>
-                                  openForm(
-                                    action === "receipt-allocate"
-                                      ? T("补分配", "Allocate")
-                                      : T("部分冲销", "Release allocation"),
-                                    [
-                                      {
-                                        key: "order",
-                                        label: T("订单", "Order"),
-                                        options: rows("orders")
-                                          .filter(
-                                            (o) =>
-                                              o.customer === r.customer &&
-                                              o.currency === r.currency &&
-                                              (action === "receipt-allocate"
-                                                ? o.status === "confirmed"
-                                                : r.allocations.some(
-                                                    (a: any) =>
-                                                      a.order === o.id,
-                                                  )),
-                                          )
-                                          .map((o) => ({
-                                            value: o.id,
-                                            label: o.id,
-                                          })),
-                                      },
-                                      {
-                                        key: "amount",
-                                        label: T("金额", "Amount"),
-                                        type: "number",
-                                      },
-                                      ...(action === "receipt-unallocate"
-                                        ? [
-                                            {
-                                              key: "reason",
-                                              label: T(
-                                                "冲销原因",
-                                                "Reason for release",
-                                              ),
-                                            },
-                                          ]
-                                        : []),
-                                    ],
-                                    action,
-                                    { id: r.id, key: crypto.randomUUID() },
-                                  ),
-                              )}
-                            </React.Fragment>
-                          ),
-                        )}
-                      {finance &&
-                        r.status === "verified" &&
-                        btn(T("冲正", "Reverse"), () =>
-                          openForm(
-                            T("回款冲正", "Reverse receipt"),
-                            [
-                              {
-                                key: "reason",
-                                label: T("冲正原因", "Reason for reversal"),
-                              },
-                            ],
-                            "receipt-reverse",
-                            { id: r.id, key: crypto.randomUUID() },
-                          ),
-                        )}
-                    </div>,
-                  ]),
-              )}
-            </section>
-          )}
+            ) : (
+              <React.Suspense
+                fallback={
+                  <p role="status">
+                    {T("正在读取回款台账…", "Loading payment ledger…")}
+                  </p>
+                }
+              >
+                <ReceiptLedger
+                  orders={rows("orders")}
+                  receipts={rows("receipts")}
+                  customers={rows("customers")}
+                  en={en}
+                  view={receiptView}
+                  setView={setReceiptView}
+                  busy={busy}
+                  canVerify={finance}
+                  onCreate={receipt}
+                  onDetails={(row) => setAux({ kind: "receipts", row })}
+                  onOrder={openOrder}
+                  onAction={manageReceipt}
+                />
+              </React.Suspense>
+            ))}
           {page === "inventory" && !portal && (
             <React.Suspense
               fallback={
@@ -4079,7 +3908,11 @@ function Session({ end }: { end: () => void }) {
       {aux && (
         <Dialog
           title={
-            T("业务资料", "Business details") +
+            (aux.kind === "receipts"
+              ? T("回款详情", "Receipt details")
+              : aux.kind === "verify-receipt"
+                ? T("核实到账", "Verify receipt")
+                : T("业务资料", "Business details")) +
             " · " +
             (aux.row.name || aux.row.id)
           }
@@ -4371,6 +4204,17 @@ function Session({ end }: { end: () => void }) {
             </>
           ) : (
             <>
+              {["receipts", "verify-receipt"].includes(aux.kind) && (
+                <KV
+                  items={[
+                    [
+                      T("付款客户", "Paying customer"),
+                      customer(aux.row.customer),
+                    ],
+                    [T("回款编号", "Receipt reference"), aux.row.id],
+                  ]}
+                />
+              )}
               <KV
                 items={Object.entries(aux.row)
                   .filter(
@@ -4417,17 +4261,40 @@ function Session({ end }: { end: () => void }) {
                         terms: T("条款", "Terms"),
                       } as Record<string, string>
                     )[k],
-                    k === "status" ? badge(String(v)) : String(v),
+                    k === "status" &&
+                    ["receipts", "verify-receipt"].includes(aux.kind) ? (
+                      <span className={"badge " + v}>
+                        {v === "verified"
+                          ? T("已核实到账", "Verified receipt")
+                          : v === "reversed"
+                            ? T("已冲正", "Reversed")
+                            : T("待核实", "Pending verification")}
+                      </span>
+                    ) : k === "status" ? (
+                      badge(String(v))
+                    ) : k === "amount" && aux.row.currency ? (
+                      money(Number(v), aux.row.currency)
+                    ) : (
+                      String(v)
+                    ),
                   ])}
               />
               {aux.kind === "receipts" &&
                 table(
-                  ["资金生效日期", "资金动作", "原币金额", "操作人", "原因"],
+                  [
+                    T("资金生效日期", "Effective date"),
+                    T("资金动作", "Cash event"),
+                    T("原币金额", "Original amount"),
+                    T("操作人", "Actor"),
+                    T("原因", "Reason"),
+                  ],
                   rows("cashEntries")
                     .filter((e) => e.receipt === aux.row.id)
                     .map((e) => [
-                      e.effectiveDate || "待核对",
-                      e.action === "receipt-verify" ? "核实到账" : "冲正",
+                      e.effectiveDate || T("待核对", "Not recorded"),
+                      e.action === "receipt-verify"
+                        ? T("核实到账", "Verification")
+                        : T("冲正", "Reversal"),
                       money(e.amount, e.currency),
                       e.actor,
                       e.reason || "—",
@@ -4435,11 +4302,16 @@ function Session({ end }: { end: () => void }) {
                 )}
               {aux.kind === "receipts" &&
                 table(
-                  ["核销日期", "订单", "核销/冲正", "操作人"],
+                  [
+                    T("核销日期", "Allocation date"),
+                    T("订单", "Order"),
+                    T("核销/冲正", "Applied / reversed"),
+                    T("操作人", "Actor"),
+                  ],
                   rows("paymentEntries")
                     .filter((e) => e.receipt === aux.row.id)
                     .map((e) => [
-                      e.at,
+                      displayTime(e.at, en),
                       e.order,
                       money(e.amount, e.currency),
                       e.actor,
@@ -4448,12 +4320,12 @@ function Session({ end }: { end: () => void }) {
               {aux.row.allocations && (
                 <ParityTable
                   heads={[
-                    "订单",
+                    T("订单", "Order"),
                     aux.row.status === "verified"
-                      ? "有效核销金额"
+                      ? T("有效核销金额", "Effective allocation")
                       : aux.row.status === "pending"
-                        ? "拟分配金额"
-                        : "冲正前分配金额",
+                        ? T("拟分配金额", "Proposed allocation")
+                        : T("冲正前分配金额", "Allocation before reversal"),
                   ]}
                   rows={aux.row.allocations.map((a: any) => [
                     a.order,

@@ -1005,6 +1005,15 @@ class Api {
     ].includes(kind);
     const selected = financial
       ? rows.filter((r) => {
+          if (kind === "freights") {
+            const { forwarder, approval } = req.query;
+            const approvalState = r.approvedBy ? "approved" : "pending";
+            if (
+              (forwarder && r.forwarder !== forwarder) ||
+              (approval && approval !== approvalState)
+            )
+              return false;
+          }
           const paidState =
             r.paid === undefined
               ? ""
