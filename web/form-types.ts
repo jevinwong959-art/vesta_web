@@ -12,6 +12,8 @@ export type Form = {
   fields: Field[];
   submit: (v: any) => Promise<any>;
   quote?: boolean;
+  sourceLabel?: string;
+  savedDraft?: string;
   items?: any[];
   allocations?: { order: string; amount: number }[];
   productPhoto?: { src?: string };

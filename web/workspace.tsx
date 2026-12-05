@@ -1,4 +1,6 @@
-import { businessNow, businessDay } from "./clock";
+import "./record-pages.css";
+import { productUnit } from "./pricing";
+import { businessNow, businessDay, displayTime } from "./clock";
 import React, { useState, useEffect } from "react";
 import { RecordsTable, EmptyState } from "./records-table";
 import { RecordNavigation } from "./record-navigation";
@@ -127,13 +129,16 @@ export function PortalHome({
   );
 }
 
-export const fmt = (n: number | null, c = "CNY") =>
+export const fmt = (n: number | null, c = "CNY", en?: boolean) =>
   n == null
     ? "—"
-    : new Intl.NumberFormat(c === "CNY" ? "zh-CN" : "en-US", {
-        style: "currency",
-        currency: c,
-      }).format(n || 0);
+    : new Intl.NumberFormat(
+        (en === undefined ? c !== "CNY" : en) ? "en-US" : "zh-CN",
+        {
+          style: "currency",
+          currency: c,
+        },
+      ).format(n || 0);
 const date = (v?: string) =>
   v
     ? new Date(v).toLocaleDateString("en-CA", { timeZone: "Asia/Shanghai" })
@@ -228,9 +233,13 @@ export function GridTable({
 export function Customers({
   data,
   user,
+  en,
   onFollow,
   onEdit,
   onOrder,
+  onRelated,
+  onQuote,
+  tasksReady,
   onImport,
   openCustomer,
   onNewTask,
@@ -238,24 +247,51 @@ export function Customers({
 }: {
   data: Data;
   user: any;
+  en: boolean;
   onFollow: (c: Row) => void;
   onEdit: (c?: Row) => void;
   onOrder: (o: Row, scope?: Row[]) => void;
+  onRelated: (kind: string, row: Row) => void;
+  onQuote: (customer: Row) => void;
+  tasksReady: boolean;
   onImport: () => void;
   openCustomer?: string;
   onNewTask: (c: Row) => void;
   newTaskLabel: string;
 }) {
-  const [query, setQuery] = useState(""),
-    [status, setStatus] = useState("all"),
+  const T = (zh: string, english: string) => (en ? english : zh);
+  const viewKey = "vesta-customer-view:" + user.id;
+  const [savedView, setSavedView] = useState(() => {
+    try {
+      return JSON.parse(sessionStorage.getItem(viewKey) || "null") || {};
+    } catch {
+      return {};
+    }
+  });
+  const [query, setQuery] = useState<string>(savedView.query || ""),
+    [status, setStatus] = useState<string>(savedView.status || "all"),
+    [sort, setSort] = useState<string>(savedView.sort || "original"),
     [selected, setSelected] = useState<string | null>(null),
+    [preview, setPreview] = useState<Row | null>(null),
+    [profileTab, setProfileTab] = useState("overview"),
     [selectionIds, setSelectionIds] = useState<string[]>([]);
   useEffect(() => {
     if (openCustomer && data.customers?.some((c) => c.id === openCustomer)) {
       setSelectionIds([openCustomer]);
-      setSelected(openCustomer);
+      window.location.hash = "customer/" + encodeURIComponent(openCustomer);
     }
   }, [openCustomer]);
+  useEffect(() => {
+    const sync = () => {
+      const match = /^#customer\/([^/]+)$/.exec(window.location.hash);
+      setSelected(match?.[1] || null);
+      setPreview(null);
+      setProfileTab("overview");
+    };
+    sync();
+    window.addEventListener("hashchange", sync);
+    return () => window.removeEventListener("hashchange", sync);
+  }, []);
   const customers = data.customers || [],
     orders = (data.orders || []).filter((o) => o.status !== "cancelled"),
     rules = (data.settings || []).find((r) => r.id === "rules");
@@ -280,9 +316,11 @@ export function Customers({
     data.salesDirectory?.find((u) => u.id === id)?.name ||
     (id === user.id ? user.name : id);
   const tier = (c: Row) =>
-    ({ A: "A · 重点客户", B: "B · 成长客户", C: "C · 普通客户" })[
-      c.tier as string
-    ] || "未分级";
+    ({
+      A: T("A · 重点客户", "A · Key account"),
+      B: T("B · 成长客户", "B · Growth account"),
+      C: T("C · 普通客户", "C · Standard account"),
+    })[c.tier as string] || T("未分级", "Unclassified");
   const matching = customers.filter(
     (c) =>
       [c.name, c.en, c.contact, c.country, c.email, c.industry]
@@ -292,9 +330,16 @@ export function Customers({
       (status === "all" ||
         (status === "won" ? won(c) : status === "due" ? overdue(c) : !won(c))),
   );
+  if (sort === "due")
+    matching.sort((a, b) => (due(a) || "9999").localeCompare(due(b) || "9999"));
+  if (sort === "name") matching.sort((a, b) => a.name.localeCompare(b.name));
+  const savedMatches =
+    savedView.query === query &&
+    savedView.status === status &&
+    savedView.sort === sort;
   const openProfile = (id: string) => {
     setSelectionIds(matching.map((row) => row.id));
-    setSelected(id);
+    window.location.hash = "customer/" + encodeURIComponent(id);
   };
   const c = customers.find((c) => c.id === selected),
     history = c
@@ -321,372 +366,623 @@ export function Customers({
             Date.parse(b.occurred || b.at) - Date.parse(a.occurred || a.at),
         )
     : [];
+  const tasks = (data.tasks || []).filter(
+    (t) => t.customer === c?.id && t.status !== "completed",
+  );
+  const related = (kind: string) =>
+    (data[kind] || []).filter((r) => r.customer === c?.id);
+  const back = () => {
+    window.location.hash = "customers";
+  };
+  if (selected && data.customers && !c)
+    return (
+      <section className="card">
+        <p>
+          {T(
+            "当前账号无法查看此客户档案。",
+            "This customer record is unavailable to your account.",
+          )}
+        </p>
+        <button className="btn" onClick={back}>
+          {T("返回客户列表", "Back to customers")}
+        </button>
+      </section>
+    );
   return (
     <>
-      <Stats
-        items={[
-          {
-            label: "客户总数",
-            onClick: () => {
-              setQuery("");
-              setStatus("all");
+      <div hidden={!!c}>
+        <Stats
+          items={[
+            {
+              label: T("客户总数", "Customers"),
+              onClick: () => {
+                setQuery("");
+                setStatus("all");
+              },
+              value: customers.length,
+              hint: T(
+                "当前授权范围内的客户档案",
+                "Customer records in your scope",
+              ),
+              icon: Users,
             },
-            value: customers.length,
-            hint: "当前授权范围内的客户档案",
-            icon: Users,
-          },
-          {
-            label: "已成交客户",
-            onClick: () => {
-              setQuery("");
-              setStatus("won");
+            {
+              label: T("已成交客户", "Trading customers"),
+              onClick: () => {
+                setQuery("");
+                setStatus("won");
+              },
+              value: customers.filter(won).length,
+              hint: T(
+                "至少有一笔非取消正式订单",
+                "At least one active or completed order",
+              ),
+              icon: Check,
             },
-            value: customers.filter(won).length,
-            hint: "至少有一笔非取消正式订单",
-            icon: Check,
-          },
-          {
-            label: "维护已到期",
-            onClick: () => {
-              setQuery("");
-              setStatus("due");
+            {
+              label: T("维护已到期", "Follow-up due"),
+              onClick: () => {
+                setQuery("");
+                setStatus("due");
+              },
+              value: customers.filter(overdue).length,
+              hint: T(
+                "日常维护与订单跟进独立计时",
+                "Account follow-ups are scheduled separately from orders",
+              ),
+              icon: Clock,
             },
-            value: customers.filter(overdue).length,
-            hint: "日常维护与订单跟进独立计时",
-            icon: Clock,
-          },
-        ]}
-      />
-      <section className="card">
-        <div className="crm-toolbar">
-          <div className="search">
-            <Search size={16} />
-            <input
-              aria-label="搜索客户"
-              placeholder="搜索客户、联系人、地区…"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-          </div>
-          <select
-            aria-label="客户状态"
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
-          >
-            <option value="all">全部状态</option>
-            <option value="won">已成交</option>
-            <option value="prospect">未成交</option>
-            <option value="due">维护已到期</option>
-          </select>
-          <span className="count">
-            {matching.length} 条记录 ·{" "}
-            {user.role === "sales" ? "本人负责客户" : "企业全量业务数据"}
-          </span>
-          <a className="btn" href="/api/v1/export/customers">
-            导出
-          </a>
-          <button className="btn" onClick={onImport}>
-            导入
-          </button>
-        </div>
-        <GridTable
-          mobileCards
-          empty={
-            <EmptyState
-              filtered={Boolean(query || status !== "all")}
-              title={
-                query || status !== "all"
-                  ? "没有符合条件的客户"
-                  : "还没有客户档案"
-              }
-              description={
-                query || status !== "all"
-                  ? "可清除搜索和状态筛选，重新查看当前授权范围内的客户。"
-                  : "先建立客户档案，再记录联系信息、报价和维护计划。"
-              }
-              action={
-                query || status !== "all"
-                  ? {
-                      label: "清除筛选",
-                      onClick: () => {
-                        setQuery("");
-                        setStatus("all");
-                      },
-                    }
-                  : { label: "新增客户", onClick: () => onEdit() }
-              }
-            />
-          }
-          heads={[
-            "客户名称 / 地区",
-            "联系人",
-            "交易状态 / 分级",
-            "负责人",
-            "最近维护 / 下次计划",
-            "操作",
           ]}
-          body={matching.map((c) => [
-            <div className="crm-identity">
-              <span className="crm-avatar">
-                {(c.en || c.name).slice(0, 2).toUpperCase()}
-              </span>
-              <div>
-                <button className="link" onClick={() => openProfile(c.id)}>
-                  {c.name}
-                </button>
-                <small className="sub">
-                  {c.country} · {c.industry || "行业待补充"}
-                  {c.demo ? " · 模拟" : ""}
-                </small>
-              </div>
-            </div>,
-            <>
-              {c.contact}
-              <small className="sub">{c.email}</small>
-            </>,
-            <>
-              <span className={`badge ${won(c) ? "approved" : "pending"}`}>
-                {won(c) ? "已成交" : "未成交"}
-              </span>
-              <small className="sub">{tier(c)}</small>
-            </>,
-            name(c.owner),
-            <>
-              {date(c.lastFollow)}
-              <small className={overdue(c) ? "sub overdue" : "sub"}>
-                下次 {date(due(c))}
-              </small>
-            </>,
-            <div className="actions">
-              <button className="btn" onClick={() => openProfile(c.id)}>
-                档案
-              </button>
-              <button className="btn soft" onClick={() => onFollow(c)}>
-                跟进
-              </button>
-            </div>,
-          ])}
         />
-      </section>
-      {c && (
-        <div className="modal-backdrop">
-          <section
-            className="modal crm-profile"
-            role="dialog"
-            aria-modal="true"
-            aria-label="客户档案"
-          >
-            <div className="modal-head">
-              <div>
-                <h2>客户档案 · {c.name}</h2>
-              </div>
-              <button
-                className="icon-btn"
-                aria-label="关闭档案"
-                onClick={() => setSelected(null)}
-              >
-                <X />
-              </button>
+        <section className="card">
+          <div className="crm-toolbar">
+            <div className="search">
+              <Search size={16} />
+              <input
+                aria-label={T("搜索客户", "Search customers")}
+                placeholder={T(
+                  "搜索客户、联系人、地区…",
+                  "Search by customer, contact or region…",
+                )}
+                value={query}
+                onChange={(e) => setQuery(e.target.value)}
+              />
             </div>
-            <RecordNavigation
-              ids={selectionIds.filter((id) =>
-                customers.some((row) => row.id === id),
-              )}
-              current={c.id}
-              onSelect={setSelected}
-            />
-            <div className="modal-body">
-              <div className="profile-summary">
+            <select
+              aria-label={T("客户状态", "Customer status")}
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+            >
+              <option value="all">{T("全部状态", "All statuses")}</option>
+              <option value="won">{T("已成交", "Trading")}</option>
+              <option value="prospect">{T("未成交", "Prospect")}</option>
+              <option value="due">{T("维护已到期", "Follow-up due")}</option>
+            </select>
+            <select
+              aria-label={T("客户排序", "Sort customers")}
+              value={sort}
+              onChange={(e) => setSort(e.target.value)}
+            >
+              <option value="original">{T("默认顺序", "Default order")}</option>
+              <option value="due">
+                {T("下次跟进最早", "Next follow-up first")}
+              </option>
+              <option value="name">{T("客户名称", "Customer name")}</option>
+            </select>
+            <button
+              type="button"
+              className="btn"
+              disabled={savedMatches}
+              onClick={() => {
+                const view = { query, status, sort };
+                try {
+                  sessionStorage.setItem(viewKey, JSON.stringify(view));
+                  setSavedView(view);
+                } catch {}
+              }}
+            >
+              {savedMatches
+                ? T("视图已保存", "View saved")
+                : T("保存当前视图", "Save current view")}
+            </button>
+            <span className="count">
+              {matching.length} {T("条记录 ·", "records ·")}{" "}
+              {user.role === "sales"
+                ? T("本人负责客户", "My customers")
+                : user.role === "manager"
+                  ? T("本团队负责客户", "Team customers")
+                  : T("企业客户", "All company customers")}
+            </span>
+            <a className="btn" href="/api/v1/export/customers">
+              {T("导出", "Export")}
+            </a>
+            <button className="btn" onClick={onImport}>
+              {T("导入", "Import")}
+            </button>
+          </div>
+          <GridTable
+            mobileCards
+            empty={
+              <EmptyState
+                filtered={Boolean(query || status !== "all")}
+                title={
+                  query || status !== "all"
+                    ? T("没有符合条件的客户", "No matching customers")
+                    : T("还没有客户档案", "No customers yet")
+                }
+                description={
+                  query || status !== "all"
+                    ? T(
+                        "可清除搜索和状态筛选，重新查看当前授权范围内的客户。",
+                        "Clear search and status filters to see customers in your scope.",
+                      )
+                    : T(
+                        "先建立客户档案，再记录联系信息、报价和维护计划。",
+                        "Create a customer record to track contacts, quotations and follow-ups.",
+                      )
+                }
+                action={
+                  query || status !== "all"
+                    ? {
+                        label: T("清除筛选", "Clear filters"),
+                        onClick: () => {
+                          setQuery("");
+                          setStatus("all");
+                        },
+                      }
+                    : {
+                        label: T("新增客户", "New customer"),
+                        onClick: () => onEdit(),
+                      }
+                }
+              />
+            }
+            heads={[
+              T("客户名称 / 地区", "Customer / Region"),
+              T("联系人", "Contact"),
+              T("交易状态 / 分级", "Status / Tier"),
+              T("负责人", "Account owner"),
+              T("最近维护 / 下次计划", "Last / next follow-up"),
+              T("操作", "Actions"),
+            ]}
+            body={matching.map((c) => [
+              <div className="crm-identity">
                 <span className="crm-avatar">
                   {(c.en || c.name).slice(0, 2).toUpperCase()}
                 </span>
                 <div>
-                  <h3>{c.name}</h3>
-                  <p>
-                    {c.country} · {c.industry || "行业待补充"} · 建档{" "}
-                    {date(c.since || c.createdAt)}
-                  </p>
-                </div>
-                <span className={`badge ${won(c) ? "approved" : "pending"}`}>
-                  {won(c) ? "已成交" : "未成交"}
-                </span>
-                {(c.tags || []).map((tag: string) => (
-                  <span className="badge" key={tag}>
-                    {tag}
-                  </span>
-                ))}
-              </div>
-              <div className="profile-kv">
-                {[
-                  ["联系人", c.contact],
-                  ["电子邮箱", c.email],
-                  ["联系电话", c.phone || "待补充"],
-                  ["负责人", name(c.owner)],
-                  ["最近有效维护", date(c.lastFollow)],
-                  ["下次维护计划", date(due(c))],
-                ].map(([label, value]) => (
-                  <div key={label}>
-                    <small>{label}</small>
-                    <strong>
-                      {value}
-                      {label === "下次维护计划" && overdue(c) && (
-                        <span className="badge rejected">已到期</span>
-                      )}
-                    </strong>
-                  </div>
-                ))}
-              </div>
-              <h3>客户年度小结 · {businessNow().getFullYear()}</h3>
-              <div className="profile-totals">
-                {["CNY", "USD"]
-                  .filter((currency) =>
-                    annual.some((o) => o.currency === currency),
-                  )
-                  .map((currency) => {
-                    const os = annual.filter((o) => o.currency === currency),
-                      total = os.reduce((s, o) => s + o.total, 0),
-                      paid = os.reduce((s, o) => s + o.paid, 0);
-                    return (
-                      <div className="card" key={currency}>
-                        <h4>
-                          {currency} · {businessNow().getFullYear()} 年{" "}
-                          <span className="badge approved annual-count">
-                            {os.length} 笔订单
-                          </span>
-                        </h4>
-                        <div className="profile-kv">
-                          {[
-                            ["订单金额", total],
-                            ["已核实回款", paid],
-                            ["未结余额", total - paid],
-                          ].map(([k, v]) => (
-                            <div key={k}>
-                              <small>{k}</small>
-                              <strong>{fmt(Number(v), currency)}</strong>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })}
-              </div>
-              <p className="muted">
-                统计口径：本年确认的非取消订单，按原币分别统计；已收为这些订单当前有效核销额。
-              </p>
-              <p className="purchase-summary">
-                本年采购商品：
-                {Object.entries(
-                  annual
-                    .flatMap((o) => o.items)
-                    .reduce(
-                      (r: any, i: any) => ({
-                        ...r,
-                        [i.name]: (r[i.name] || 0) + i.qty,
-                      }),
-                      {},
-                    ),
-                )
-                  .map(([n, q]) => `${n} × ${q} 件`)
-                  .join(" / ") || "暂无订单"}
-              </p>
-              <h3>订单历史</h3>
-              <GridTable
-                heads={["订单", "状态", "金额", "已收 / 余额", "操作"]}
-                body={history.map((o) => [
-                  o.id,
-                  <span
-                    className={
-                      "badge " +
-                      (o.status === "completed" ||
-                      (o.items || []).every((i: any) => i.delivered >= i.qty)
-                        ? "approved"
-                        : "confirmed")
+                  <a
+                    className="link"
+                    href={"#customer/" + encodeURIComponent(c.id)}
+                    onClick={() =>
+                      setSelectionIds(matching.map((row) => row.id))
                     }
                   >
-                    {orderStage(o)}
-                  </span>,
-                  fmt(o.total, o.currency),
-                  `${fmt(o.paid, o.currency)} / ${fmt(o.total - o.paid, o.currency)}`,
-                  <button
-                    className="btn"
-                    onClick={() => {
-                      onOrder(o, history);
-                    }}
-                  >
-                    查看
-                  </button>,
-                ])}
-              />
-              <h3 className="section-gap">沟通时间线</h3>
-              <div className="crm-timeline">
-                {communication.map((f) => (
-                  <article key={f.id}>
-                    <p>{f.note}</p>
-                    <small>
-                      {f.channel || "历史记录"} · {name(f.actor)} ·{" "}
-                      {new Date(f.occurred || f.at).toLocaleString()} ·{" "}
-                      {{
-                        customers: "客户维护",
-                        quotes: "报价跟进",
-                        orders: "订单跟进",
-                      }[f.kind as string] || f.kind}{" "}
-                      {f.kind !== "customers" ? f.entity : ""}
-                    </small>
-                    <small>
-                      下次计划 {f.next}{" "}
-                      {f.syncCustomer ? "· 已同步客户维护" : ""}
-                    </small>
-                  </article>
-                ))}
-                {!communication.length && <p className="empty">暂无沟通记录</p>}
-              </div>
+                    {en ? c.en || c.name : c.name}
+                  </a>
+                  <small className="sub">
+                    {c.country} ·{" "}
+                    {c.industry || T("行业待补充", "Industry not recorded")}
+                    {c.demo ? T(" · 模拟", " · Demo") : ""}
+                  </small>
+                </div>
+              </div>,
+              <>
+                {c.contact}
+                <small className="sub">{c.email}</small>
+              </>,
+              <>
+                <span className={`badge ${won(c) ? "approved" : "pending"}`}>
+                  {won(c) ? T("已成交", "Trading") : T("未成交", "Prospect")}
+                </span>
+                <small className="sub">{tier(c)}</small>
+              </>,
+              name(c.owner),
+              <>
+                {date(c.lastFollow)}
+                <small className={overdue(c) ? "sub overdue" : "sub"}>
+                  {T("下次", "Next")} {date(due(c))}
+                </small>
+              </>,
+              <div className="actions">
+                <button className="btn" onClick={() => setPreview(c)}>
+                  {T("快速预览", "Preview")}
+                </button>
+                <button className="btn soft" onClick={() => onFollow(c)}>
+                  {T("跟进", "Follow up")}
+                </button>
+              </div>,
+            ])}
+          />
+        </section>
+      </div>
+      {preview && !c && (
+        <div className="modal-backdrop customer-preview">
+          <section
+            className="modal narrow"
+            role="dialog"
+            aria-label={T("客户预览", "Customer preview")}
+          >
+            <div className="modal-head">
+              <h2>{en ? preview.en || preview.name : preview.name}</h2>
+              <button
+                className="icon-btn"
+                aria-label={T("关闭", "Close")}
+                onClick={() => setPreview(null)}
+              >
+                <X />
+              </button>
             </div>
-            <div className="modal-foot">
-              <button className="btn" onClick={() => setSelected(null)}>
-                关闭
-              </button>
-              <button
-                className="btn"
-                onClick={() => {
-                  setSelected(null);
-                  onEdit(c);
-                }}
-              >
-                编辑资料
-              </button>
-              <button
-                className="btn"
-                onClick={() => {
-                  setSelected(null);
-                  onNewTask(c);
-                }}
-              >
-                {newTaskLabel}
-              </button>
+            <div className="modal-body">
+              <p>
+                {preview.contact} · {preview.email}
+              </p>
+              <p>
+                {T("负责人", "Account owner")} {name(preview.owner)}
+              </p>
+              <p>
+                {T("下次跟进", "Next follow-up")} {date(due(preview))}
+              </p>
+            </div>
+            <div className="modal-actions">
               <button
                 className="btn primary"
-                onClick={() => {
-                  setSelected(null);
-                  onFollow(c);
-                }}
+                onClick={() => openProfile(preview.id)}
               >
-                记录客户维护
+                {T("打开完整档案", "Open customer record")}
               </button>
             </div>
           </section>
         </div>
       )}
+      {c && (
+        <section
+          className="card customer-record"
+          aria-label={T("客户档案", "Customer record")}
+        >
+          <div className="record-title">
+            <div>
+              <button className="link" onClick={back}>
+                {T("返回客户列表", "Back to customers")}
+              </button>
+              <h2>{en ? c.en || c.name : c.name}</h2>
+            </div>
+            <div className="actions">
+              <button className="btn" onClick={() => onEdit(c)}>
+                {T("编辑资料", "Edit profile")}
+              </button>
+              <button className="btn" onClick={() => onQuote(c)}>
+                {T("新建报价", "New quotation")}
+              </button>
+              <button className="btn" onClick={() => onNewTask(c)}>
+                {newTaskLabel}
+              </button>
+              <button className="btn primary" onClick={() => onFollow(c)}>
+                {T("记录客户维护", "Log follow-up")}
+              </button>
+            </div>
+          </div>
+          <RecordNavigation
+            ids={selectionIds.filter((id) =>
+              customers.some((row) => row.id === id),
+            )}
+            current={c.id}
+            en={en}
+            onSelect={(id) => {
+              window.location.hash = "customer/" + encodeURIComponent(id);
+            }}
+          />
+          <div className="record-body">
+            <div className="profile-summary">
+              <span className="crm-avatar">
+                {(c.en || c.name).slice(0, 2).toUpperCase()}
+              </span>
+              <div>
+                <p>
+                  {c.country} ·{" "}
+                  {c.industry || T("行业待补充", "Industry not recorded")}{" "}
+                  {T("· 建档", "· Created")} {date(c.since || c.createdAt)}
+                </p>
+              </div>
+              <span className={`badge ${won(c) ? "approved" : "pending"}`}>
+                {won(c) ? T("已成交", "Trading") : T("未成交", "Prospect")}
+              </span>
+              {(c.tags || []).map((tag: string) => (
+                <span className="badge" key={tag}>
+                  {tag}
+                </span>
+              ))}
+            </div>
+            <div className="profile-kv">
+              {[
+                [T("联系人", "Contact"), c.contact],
+                [
+                  T("未完成任务", "Open tasks"),
+                  tasksReady ? String(tasks.length) : T("读取中", "Loading…"),
+                ],
+                [T("电子邮箱", "Email"), c.email],
+                [
+                  T("联系电话", "Phone"),
+                  c.phone || T("待补充", "Not recorded"),
+                ],
+                [T("负责人", "Account owner"), name(c.owner)],
+                [T("最近有效维护", "Last follow-up"), date(c.lastFollow)],
+                [T("下次维护计划", "Next follow-up"), date(due(c))],
+              ].map(([label, value]) => (
+                <div key={label}>
+                  <small>{label}</small>
+                  <strong>
+                    {value}
+                    {label === T("下次维护计划", "Next follow-up") &&
+                      overdue(c) && (
+                        <span className="badge rejected">
+                          {T("已到期", "Due")}
+                        </span>
+                      )}
+                  </strong>
+                </div>
+              ))}
+            </div>
+            <nav
+              className="tabs record-tabs"
+              aria-label={T("档案内容", "Customer sections")}
+            >
+              {[
+                ["overview", T("概览", "Overview")],
+                ["follow", T("跟进与任务", "Follow-ups & tasks")],
+                ["quotes", T("询价与报价", "Requests & quotations")],
+                ["orders", T("订单", "Orders")],
+                ["files", T("相关文件", "Files")],
+              ].map(([id, label]) => (
+                <button
+                  key={id}
+                  className={profileTab === id ? "active" : ""}
+                  aria-pressed={profileTab === id}
+                  onClick={() => setProfileTab(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </nav>
+            {profileTab === "overview" && (
+              <>
+                <h3>
+                  {T("客户年度小结 ·", "Annual summary ·")}{" "}
+                  {businessNow().getFullYear()}
+                </h3>
+                <div className="profile-totals">
+                  {["CNY", "USD"]
+                    .filter((currency) =>
+                      annual.some((o) => o.currency === currency),
+                    )
+                    .map((currency) => {
+                      const os = annual.filter((o) => o.currency === currency),
+                        total = os.reduce((s, o) => s + o.total, 0),
+                        paid = os.reduce((s, o) => s + o.paid, 0);
+                      return (
+                        <div className="card" key={currency}>
+                          <h4>
+                            {currency} · {businessNow().getFullYear()}{" "}
+                            {T("年", "")}{" "}
+                            <span className="badge approved annual-count">
+                              {os.length} {T("笔订单", "orders")}
+                            </span>
+                          </h4>
+                          <div className="profile-kv">
+                            {[
+                              [T("订单金额", "Order total"), total],
+                              [T("已核实回款", "Verified payments"), paid],
+                              [T("未结余额", "Balance due"), total - paid],
+                            ].map(([k, v]) => (
+                              <div key={k}>
+                                <small>{k}</small>
+                                <strong>{fmt(Number(v), currency, en)}</strong>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+                <p className="muted">
+                  {T(
+                    "统计口径：本年确认的非取消订单，按原币分别统计；已收为这些订单当前有效核销额。",
+                    "Totals cover non-cancelled orders confirmed this year, grouped by currency. Payments include effective allocations to these orders.",
+                  )}
+                </p>
+                <p className="purchase-summary">
+                  {T("本年采购商品：", "Items purchased this year:")}
+                  {Object.entries(
+                    annual
+                      .flatMap((o) => o.items)
+                      .reduce(
+                        (r: any, i: any) => ({
+                          ...r,
+                          [i.name + "（" + productUnit(i, en) + "）"]:
+                            (r[i.name + "（" + productUnit(i) + "）"] || 0) +
+                            i.qty,
+                        }),
+                        {},
+                      ),
+                  )
+                    .map(([n, q]) => `${n} × ${q}`)
+                    .join(" / ") || T("暂无订单", "No orders")}
+                </p>
+              </>
+            )}
+            {profileTab === "orders" && (
+              <>
+                <h3>{T("订单历史", "Order history")}</h3>
+                <GridTable
+                  heads={[
+                    T("订单", "Orders"),
+                    T("状态", "Status"),
+                    T("金额", "Amount"),
+                    T("已收 / 余额", "Paid / Balance"),
+                    T("操作", "Actions"),
+                  ]}
+                  body={history.map((o) => [
+                    o.id,
+                    <span
+                      className={
+                        "badge " +
+                        (o.status === "completed" ||
+                        (o.items || []).every((i: any) => i.delivered >= i.qty)
+                          ? "approved"
+                          : "confirmed")
+                      }
+                    >
+                      {orderStage(o, en)}
+                    </span>,
+                    fmt(o.total, o.currency),
+                    `${fmt(o.paid, o.currency)} / ${fmt(o.total - o.paid, o.currency)}`,
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        onOrder(o, history);
+                      }}
+                    >
+                      {T("查看", "View")}
+                    </button>,
+                  ])}
+                />
+              </>
+            )}
+            {profileTab === "quotes" &&
+              ["inquiries", "quotes"].map((kind) => (
+                <section key={kind}>
+                  <h3>
+                    {kind === "quotes"
+                      ? T("关联报价", "Related quotations")
+                      : T("采购需求", "Purchase requests")}
+                  </h3>
+                  <GridTable
+                    heads={[
+                      T("编号", "Reference"),
+                      T("日期", "Date"),
+                      T("状态", "Status"),
+                    ]}
+                    body={related(kind).map((r) => [
+                      <button
+                        className="link"
+                        onClick={() => onRelated(kind, r)}
+                      >
+                        {r.id}
+                      </button>,
+                      date(r.createdAt || r.at),
+                      recordStatus(r.status, T),
+                    ])}
+                  />
+                </section>
+              ))}
+            {profileTab === "files" && (
+              <GridTable
+                heads={[
+                  T("合同", "Contract"),
+                  T("关联订单", "Related order"),
+                  T("版本", "Version"),
+                  T("签署状态", "Signing status"),
+                ]}
+                body={related("contracts").map((r) => [
+                  <button
+                    className="link"
+                    onClick={() => onRelated("contracts", r)}
+                  >
+                    {r.name}
+                  </button>,
+                  r.order,
+                  "V" + r.version,
+                  recordStatus(r.status, T),
+                ])}
+              />
+            )}
+            {profileTab === "follow" && (
+              <>
+                <h3>{T("未完成任务", "Open tasks")}</h3>
+                {tasksReady ? (
+                  <GridTable
+                    heads={[
+                      T("任务", "Task"),
+                      T("负责人", "Account owner"),
+                      T("截止日期", "Due date"),
+                    ]}
+                    body={tasks.map((t) => [
+                      t.title,
+                      name(t.assignee),
+                      date(t.due),
+                    ])}
+                  />
+                ) : (
+                  <p role="status">
+                    {T("正在读取跟进任务…", "Loading follow-up tasks…")}
+                  </p>
+                )}
+                <h3 className="section-gap">
+                  {T("沟通时间线", "Communication history")}
+                </h3>
+                <div className="crm-timeline">
+                  {communication.map((f) => (
+                    <article key={f.id}>
+                      <p>{f.note}</p>
+                      <small>
+                        {f.channel || T("历史记录", "Historical entry")} ·{" "}
+                        {name(f.actor)} · {displayTime(f.occurred || f.at, en)}{" "}
+                        ·{" "}
+                        {{
+                          customers: T("客户维护", "Account follow-up"),
+                          quotes: T("报价跟进", "Quotation follow-up"),
+                          orders: T("订单跟进", "Order follow-up"),
+                        }[f.kind as string] || f.kind}{" "}
+                        {f.kind !== "customers" ? f.entity : ""}
+                      </small>
+                      <small>
+                        {T("下次计划", "Next follow-up")} {f.next}{" "}
+                        {f.syncCustomer
+                          ? T("· 已同步客户维护", "· Account plan updated")
+                          : ""}
+                      </small>
+                    </article>
+                  ))}
+                  {!communication.length && (
+                    <p className="empty">
+                      {T("暂无沟通记录", "No communication history yet")}
+                    </p>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        </section>
+      )}
     </>
   );
 }
+const recordStatus = (key: string, T: (zh: string, en: string) => string) =>
+  ({
+    new: T("待处理", "Awaiting review"),
+    open: T("待处理", "Awaiting review"),
+    quoted: T("已报价", "Quoted"),
+    draft: T("草稿", "Draft"),
+    pending: T("待审批", "Awaiting approval"),
+    approved: T("已批准", "Approved"),
+    accepted: T("已接受", "Accepted"),
+    rejected: T("已退回", "Returned"),
+    void: T("已作废", "Voided"),
+    signed: T("已签署", "Signed"),
+    processed: T("已处理", "Processed"),
+  })[key] || key;
 export function Overview({
   data,
+  tasks,
+  role,
   onGo,
   onOrder,
   onTask,
   en = false,
 }: {
   data: Data;
+  tasks: Row[];
+  role: string;
   onGo: (s: string, filter?: string) => void;
   onOrder: (o: Row) => void;
   onTask: (n: Row) => void;
@@ -698,8 +994,7 @@ export function Overview({
     active = orders.filter((o) => o.status === "confirmed"),
     T = (zh: string, eng: string) => (en ? eng : zh);
   const total = os.reduce((s, o) => s + o.total, 0),
-    paid = os.reduce((s, o) => s + o.paid, 0),
-    tasks = (data.notifications || []).filter((n) => !n.resolved);
+    paid = os.reduce((s, o) => s + o.paid, 0);
   const [metricRows, setMetricRows] = useState<{
     title: string;
     rows: React.ReactNode[][];
@@ -762,6 +1057,60 @@ export function Overview({
     );
   return (
     <>
+      <section className="card dashboard-actions">
+        <div className="card-head">
+          <h2 className="priority-title">
+            {T("需要我处理", "My next actions")}
+          </h2>
+          <button
+            className="link"
+            onClick={() => onGo("notifications", "todo")}
+          >
+            {T("全部待办", "All tasks")} →
+          </button>
+        </div>
+        <div className="priority-tasks">
+          {tasks.slice(0, 5).map((n) => (
+            <button key={n.id} onClick={() => onTask(n)}>
+              <Clock size={18} />
+              <div>
+                <strong>{notificationEntity(n, data, en)}</strong>
+                <small>{n.title}</small>
+                <small>
+                  {n.due &&
+                    (new Date(n.due).getTime() < businessNow().getTime()
+                      ? T("已到期", "Overdue")
+                      : T("到期", "Due"))}{" "}
+                  {n.due}
+                </small>
+              </div>
+            </button>
+          ))}
+          {!tasks.length && (
+            <p className="empty">
+              {T("当前没有需要您处理的事项。", "You have no pending actions.")}{" "}
+              <button
+                className="link"
+                onClick={() =>
+                  onGo(
+                    role === "manager"
+                      ? "orders"
+                      : role === "sales"
+                        ? "customers"
+                        : "receipts",
+                  )
+                }
+              >
+                {role === "manager"
+                  ? T("查看团队订单", "View team orders")
+                  : role === "sales"
+                    ? T("查看我的客户", "View my customers")
+                    : T("查看客户回款", "View customer payments")}
+              </button>
+            </p>
+          )}
+        </div>
+      </section>
       <div className="overview-control">
         <span>
           {T(
@@ -830,8 +1179,8 @@ export function Overview({
               ),
             value: tasks.length,
             hint: T(
-              "生产、发货和签收进度",
-              "Production, shipments and delivery",
+              "当前账号可处理的业务事项",
+              "Actions available to your account",
             ),
             icon: Truck,
           },
@@ -916,116 +1265,86 @@ export function Overview({
           </button>
         ))}
       </div>
-      <div className="dashboard-grid">
-        <section className="card">
-          <div className="card-head">
-            <h2>
-              {T("订单与回款趋势", "Orders and payments")} · {currency}
-            </h2>
-            <small>
-              {T(
-                "订单按确认月，核实收款按实际到账月",
-                "Last six months of orders",
-              )}
-            </small>
-          </div>
-          <div className="crm-chart" aria-label="订单与回款趋势">
-            {months.map((m) => (
-              <div className="chart-month" key={m.key}>
-                <div className="bars">
-                  <i
-                    title={`${m.key} ${fmt(m.total, currency)}`}
-                    style={{ height: `${(m.total / max) * 100}%` }}
-                  />
-                  <i
-                    title={fmt(m.paid, currency)}
-                    style={{
-                      height: `${(Math.abs(m.paid) / max) * 100}%`,
-                      ...(m.paid < 0 ? { background: "#b8433e" } : {}),
-                    }}
-                  />
-                </div>
-                <small>
-                  {m.key.slice(5)}
-                  {T("月", "")}
-                </small>
-              </div>
-            ))}
-          </div>
-          <div className="chart-legend">
-            <span>● {T("订单金额", "Orders")}</span>
-            <span>● {T("当月到账净额", "Net receipts")}</span>
-            {months.some((m) => m.paid < 0) && (
-              <span style={{ color: "#b8433e" }}>
-                ● {T("净冲正", "Net reversals")}
-              </span>
-            )}
-          </div>
-          <details className="chart-details">
-            <summary>{T("查看每月金额明细", "View monthly amounts")}</summary>
-            <div className="table-scroll">
-              <table>
-                <caption>
-                  {T(
-                    "近六个月订单与已收金额",
-                    "Orders and receipts for the last six months",
-                  )}{" "}
-                  · {currency}
-                </caption>
-                <thead>
-                  <tr>
-                    <th scope="col">{T("月份", "Month")}</th>
-                    <th scope="col">{T("订单金额", "Orders")}</th>
-                    <th scope="col">{T("当月到账净额", "Net receipts")}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {months.map((m) => (
-                    <tr key={m.key}>
-                      <th scope="row">{m.key}</th>
-                      <td>{fmt(m.total, currency)}</td>
-                      <td>{fmt(m.paid, currency)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+      {(os.length > 0 ||
+        cashMovements.some((r) => r.currency === currency)) && (
+        <div className="dashboard-trend">
+          <section className="card">
+            <div className="card-head">
+              <h2>
+                {T("订单与回款趋势", "Orders and payments")} · {currency}
+              </h2>
+              <small>
+                {T(
+                  "订单按确认月，核实收款按实际到账月",
+                  "Last six months of orders",
+                )}
+              </small>
             </div>
-          </details>
-        </section>
-        <section className="card">
-          <div className="card-head">
-            <h2 className="priority-title">
-              {T("优先处理", "Priority tasks")}
-            </h2>
-            <button className="link" onClick={() => onGo("notifications")}>
-              {T("全部待办", "All tasks")} →
-            </button>
-          </div>
-          <div className="priority-tasks">
-            {tasks.slice(0, 4).map((n) => (
-              <button key={n.id} onClick={() => onTask(n)}>
-                <Clock size={18} />
-                <div>
-                  <strong>{notificationEntity(n, data, en)}</strong>
-                  <small>{notificationTitle(n, en)}</small>
+            <div className="crm-chart" aria-label="订单与回款趋势">
+              {months.map((m) => (
+                <div className="chart-month" key={m.key}>
+                  <div className="bars">
+                    <i
+                      title={`${m.key} ${fmt(m.total, currency)}`}
+                      style={{ height: `${(m.total / max) * 100}%` }}
+                    />
+                    <i
+                      title={fmt(m.paid, currency)}
+                      style={{
+                        height: `${(Math.abs(m.paid) / max) * 100}%`,
+                        ...(m.paid < 0 ? { background: "#b8433e" } : {}),
+                      }}
+                    />
+                  </div>
                   <small>
-                    {n.due &&
-                      (new Date(n.due).getTime() < businessNow().getTime()
-                        ? T("已到期", "Overdue")
-                        : T("到期", "Due"))}{" "}
-                    {date(n.due)}
+                    {m.key.slice(5)}
+                    {T("月", "")}
                   </small>
                 </div>
-              </button>
-            ))}
-            {!tasks.length && (
-              <p className="empty">
-                {T("当前没有未读待办", "No unread tasks")}
-              </p>
-            )}
-          </div>
-        </section>
-      </div>
+              ))}
+            </div>
+            <div className="chart-legend">
+              <span>● {T("订单金额", "Orders")}</span>
+              <span>● {T("当月到账净额", "Net receipts")}</span>
+              {months.some((m) => m.paid < 0) && (
+                <span style={{ color: "#b8433e" }}>
+                  ● {T("净冲正", "Net reversals")}
+                </span>
+              )}
+            </div>
+            <details className="chart-details">
+              <summary>{T("查看每月金额明细", "View monthly amounts")}</summary>
+              <div className="table-scroll">
+                <table>
+                  <caption>
+                    {T(
+                      "近六个月订单与已收金额",
+                      "Orders and receipts for the last six months",
+                    )}{" "}
+                    · {currency}
+                  </caption>
+                  <thead>
+                    <tr>
+                      <th scope="col">{T("月份", "Month")}</th>
+                      <th scope="col">{T("订单金额", "Orders")}</th>
+                      <th scope="col">{T("当月到账净额", "Net receipts")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {months.map((m) => (
+                      <tr key={m.key}>
+                        <th scope="row">{m.key}</th>
+                        <td>{fmt(m.total, currency)}</td>
+                        <td>{fmt(m.paid, currency)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </details>
+          </section>
+        </div>
+      )}
       <section className="card section-gap">
         <div className="card-head">
           <h2>{T("重点订单跟踪", "Priority orders")}</h2>

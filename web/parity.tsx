@@ -1,7 +1,7 @@
-import { PricingNote, productUnit } from "./pricing";
+import { PricingNote, productPrice, productUnit } from "./pricing";
 import { businessDay } from "./clock";
 import React, { useState, useEffect, useRef } from "react";
-import { X, Plus, Search } from "lucide-react";
+import { X, Plus } from "lucide-react";
 import { orderStage, fmt } from "./workspace";
 import { RecordsTable } from "./records-table";
 type Row = { id: string; [key: string]: any };
@@ -123,6 +123,9 @@ export function BusinessDetail({
   en,
   role,
   onDeliver,
+  onRelated,
+  contractActions,
+  contractRowActions,
 }: {
   record: Row;
   kind: string;
@@ -131,11 +134,17 @@ export function BusinessDetail({
   en: boolean;
   role: string;
   onDeliver: (r: Row) => void;
+  onRelated: (kind: string, r: Row) => void;
+  contractActions?: React.ReactNode;
+  contractRowActions?: (c: Row) => React.ReactNode;
 }) {
   const [full, setFull] = useState<Row>(record),
-    [error, setError] = useState("");
+    [error, setError] = useState(""),
+    [section, setSection] = useState("overview");
+  useEffect(() => setSection("overview"), [kind, record.id]);
   useEffect(() => {
     let active = true;
+    setError("");
     setFull(record);
     fetch(`/api/v1/detail/${kind}/${record.id}`)
       .then(async (r) => {
@@ -147,7 +156,7 @@ export function BusinessDetail({
     return () => {
       active = false;
     };
-  }, [record.id, kind]);
+  }, [record, kind]);
   const o = full,
     T = (a: string, b: string) => (en ? b : a),
     isOrder = kind === "orders",
@@ -157,6 +166,9 @@ export function BusinessDetail({
       {},
     name = (u: string) =>
       data.salesDirectory?.find((x) => x.id === u)?.name || u;
+  const sourceQuote =
+    isOrder && (data.quotes || []).find((q) => q.id === o.quote);
+  const contracts = (data.contracts || []).filter((c) => c.order === o.id);
   const items = o.items || [],
     shipments = (data.shipments || []).filter((s) => s.order === o.id),
     sum = (k: string) =>
@@ -220,6 +232,16 @@ export function BusinessDetail({
                 ? T("已发布", "Published")
                 : T("未发布", "Unpublished")}
           </span>
+          {isOrder && (
+            <span className="badge">
+              {o.currency} ·{" "}
+              {o.paid >= o.total
+                ? T("已结清", "Settled")
+                : o.paid > 0
+                  ? T("部分到账", "Partially paid")
+                  : T("未到账", "Unpaid")}
+            </span>
+          )}
           {isOrder && duePayment(o) && (
             <span className="badge rejected">
               {T("尾款逾期", "Payment overdue")}
@@ -227,7 +249,34 @@ export function BusinessDetail({
           )}
         </div>
       </div>
-      {isOrder && o.status !== "cancelled" && (
+      {isOrder && (
+        <nav
+          className="tabs record-tabs"
+          aria-label={T("订单内容", "Order sections")}
+        >
+          {[
+            ["overview", T("概览", "Overview")],
+            ["items", T("商品与履约", "Items & fulfillment")],
+            ["payments", T("订单收款", "Payments")],
+            [
+              "contracts",
+              portal
+                ? T("合同", "Contracts")
+                : T("合同与活动", "Contracts & activity"),
+            ],
+          ].map(([id, label]) => (
+            <button
+              key={id}
+              className={section === id ? "active" : ""}
+              aria-pressed={section === id}
+              onClick={() => setSection(id)}
+            >
+              {label}
+            </button>
+          ))}
+        </nav>
+      )}
+      {isOrder && section === "overview" && o.status !== "cancelled" && (
         <ol className="fulfillment-steps">
           {labels.map((l, i) => (
             <li
@@ -262,50 +311,67 @@ export function BusinessDetail({
           }
         />
       </div>
-      <KV
-        items={[
-          [T("预计交付", "Delivery"), day(o.eta)],
-          [
-            T("预付款条件", "Deposit"),
-            `${o.depositPct}% / ${fmt((o.total * o.depositPct) / 100, o.currency)}`,
-          ],
-          [
-            T("尾款到期", "Balance due"),
-            o.balanceDue || T("待补充", "Not recorded"),
-          ],
-        ]}
-      />
-      <h3>
-        {T(
-          isOrder ? "订单商品快照" : "报价商品",
-          isOrder ? "Order item snapshot" : "Quotation items",
-        )}
-      </h3>
-      <Table
-        heads={[
-          T("商品 / 规格", "Product / Specification"),
-          T("数量", "Quantity"),
-          T("单价", "Unit price"),
-          T("金额", "Amount"),
-          ...(!portal && role === "owner"
-            ? [T("参考单位成本", "Cost / unit")]
-            : []),
-        ]}
-        rows={items.map((i: any) => [
-          <>
-            <strong>{en ? i.en || i.name : i.name}</strong>
-            <small className="sub">
-              {i.sku} · {en ? i.specEn || i.spec : i.spec || "—"}
-            </small>
-          </>,
-          `${i.qty} ${productUnit(i, en)}`,
-          fmt(i.price, o.currency),
-          fmt(i.price * i.qty, o.currency),
-          ...(!portal && role === "owner"
-            ? [i.cost == null ? "—" : fmt(i.cost)]
-            : []),
-        ])}
-      />
+      {(!isOrder || section === "overview") && (
+        <>
+          <KV
+            items={[
+              [T("预计交付", "Delivery"), day(o.eta)],
+              [
+                T("预付款条件", "Deposit"),
+                `${o.depositPct}% / ${fmt((o.total * o.depositPct) / 100, o.currency)}`,
+              ],
+              [
+                T("尾款到期", "Balance due"),
+                o.balanceDue || T("待补充", "Not recorded"),
+              ],
+            ]}
+          />
+          {sourceQuote && (
+            <button
+              className="link"
+              onClick={() => onRelated("quotes", sourceQuote)}
+            >
+              {T("来源报价", "Source quotation")} · {sourceQuote.id} / V
+              {sourceQuote.revision}
+            </button>
+          )}
+        </>
+      )}
+      {(!isOrder || section === "items") && (
+        <>
+          <h3>
+            {T(
+              isOrder ? "订单商品快照" : "报价商品",
+              isOrder ? "Order item snapshot" : "Quotation items",
+            )}
+          </h3>
+          <Table
+            heads={[
+              T("商品 / 规格", "Product / Specification"),
+              T("数量", "Quantity"),
+              T("单价", "Unit price"),
+              T("金额", "Amount"),
+              ...(!portal && role === "owner"
+                ? [T("参考单位成本", "Cost / unit")]
+                : []),
+            ]}
+            rows={items.map((i: any) => [
+              <>
+                <strong>{en ? i.en || i.name : i.name}</strong>
+                <small className="sub">
+                  {i.sku} · {en ? i.specEn || i.spec : i.spec || "—"}
+                </small>
+              </>,
+              `${i.qty} ${productUnit(i, en)}`,
+              fmt(i.price, o.currency),
+              fmt(i.price * i.qty, o.currency),
+              ...(!portal && role === "owner"
+                ? [i.cost == null ? "—" : fmt(i.cost)]
+                : []),
+            ])}
+          />
+        </>
+      )}
       {!isOrder && (
         <KV
           items={[
@@ -315,127 +381,195 @@ export function BusinessDetail({
           ]}
         />
       )}
-      <p>{o.paymentTerms}</p>
-      <p>
-        {o.terms} {o.port} {o.destination}
-      </p>
-      <p>{o.note}</p>
-      {o.fx && (
-        <div className="notice-box">
-          {T("锁定参考汇率", "Locked reference FX")}: 1 USD = {o.fx.rate} CNY ·{" "}
-          {o.fx.date} · {o.fx.source}
-        </div>
+      {(!isOrder || section === "overview") && (
+        <>
+          <p>{o.paymentTerms}</p>
+          <p>
+            {o.terms} {o.port} {o.destination}
+          </p>
+          <p>{o.note}</p>
+          {o.fx && (
+            <div className="notice-box">
+              {T("锁定参考汇率", "Locked reference FX")}: 1 USD = {o.fx.rate}{" "}
+              CNY · {o.fx.date} · {o.fx.source}
+            </div>
+          )}
+        </>
       )}
       {isOrder && (
         <>
-          <h3>{T("物流与交付", "Logistics & delivery")}</h3>
-          <KV
-            items={[
-              [
-                T("运输方式", "Transport"),
-                shipments
-                  .map(
-                    (s) =>
-                      (({
-                        express: T("快递", "Express"),
-                        sea: T("海运", "Sea"),
-                        pickup: T("自提", "Pickup"),
-                      })[s.mode as string] ||
-                        s.mode ||
-                        "—") +
-                      " · " +
-                      s.carrier,
-                  )
-                  .join(" / ") || "—",
-              ],
-              [
-                T("运单 / 提单号", "Tracking / Bill of lading"),
-                shipments.map((s) => s.tracking).join(" / ") || "—",
-              ],
-              [
-                T("柜号", "Container"),
-                shipments
-                  .map((s) => s.container)
-                  .filter(Boolean)
-                  .join(" / ") || "—",
-              ],
-            ]}
-          />
-          <h3>{T("回款记录", "Payment records")}</h3>
-          <Table
-            heads={[
-              T("实际收款日期", "Received date"),
-              T("收款编号", "Receipt"),
-              T("本单核销金额", "Allocated amount"),
-              T("状态", "Status"),
-            ]}
-            rows={(o.payments || []).map((r: any) => [
-              r.receivedAt || T("待补充", "Not recorded"),
-              r.id,
-              fmt(r.amount, r.currency),
-              r.status === "verified"
-                ? T("已核实并核销", "Verified & allocated")
-                : r.status === "reversed"
-                  ? T("已冲正", "Reversed")
-                  : T("待核实", "Pending"),
-            ])}
-          />
-          <details className="batch-details">
-            <summary>
-              {T("发运批次与履约明细", "Shipment batches and quantities")} (
-              {shipments.length})
-            </summary>{" "}
-            <Table
-              heads={[
-                T("方式 / 承运商", "Mode / Carrier"),
-                T("运单 / 柜号", "Tracking / Container"),
-                T("商品 / 数量", "Item / Quantity"),
-                T("预计到达", "Arrival"),
-                T("签收", "Delivery"),
-              ]}
-              rows={shipments.map((s) => [
-                `${s.mode || "—"} · ${s.carrier}`,
-                <>
-                  {s.tracking}
-                  <small className="sub">{s.container || "—"}</small>
-                </>,
-                `${items.find((i: any) => i.product === s.product)?.name || s.product} × ${s.qty}`,
-                day(s.eta),
-                s.delivered ? (
+          {section === "items" && (
+            <>
+              <h3>{T("物流与交付", "Logistics & delivery")}</h3>
+              <KV
+                items={[
+                  [
+                    T("运输方式", "Transport"),
+                    shipments
+                      .map(
+                        (s) =>
+                          (({
+                            express: T("快递", "Express"),
+                            sea: T("海运", "Sea"),
+                            pickup: T("自提", "Pickup"),
+                          })[s.mode as string] ||
+                            s.mode ||
+                            "—") +
+                          " · " +
+                          s.carrier,
+                      )
+                      .join(" / ") || "—",
+                  ],
+                  [
+                    T("运单 / 提单号", "Tracking / Bill of lading"),
+                    shipments.map((s) => s.tracking).join(" / ") || "—",
+                  ],
+                  [
+                    T("柜号", "Container"),
+                    shipments
+                      .map((s) => s.container)
+                      .filter(Boolean)
+                      .join(" / ") || "—",
+                  ],
+                ]}
+              />
+            </>
+          )}
+          {section === "payments" && (
+            <>
+              <h3>{T("回款记录", "Payment records")}</h3>
+              <p className="muted">
+                {T(
+                  "订单已收只计核实后仍有效的本单核销额。",
+                  "Paid totals include only confirmed allocations currently applied to this order.",
+                )}
+              </p>
+              <Table
+                heads={[
+                  T("实际收款日期", "Received date"),
+                  T("收款编号", "Receipt"),
+                  T("拟分配 / 历史金额", "Proposed / recorded"),
+                  T("有效核销", "Effective allocation"),
+                  T("状态", "Status"),
+                ]}
+                rows={(o.payments || []).map((r: any) => [
+                  r.receivedAt || T("待补充", "Not recorded"),
+                  !portal && data.receipts?.some((row) => row.id === r.id) ? (
+                    <button
+                      className="link"
+                      onClick={() =>
+                        onRelated(
+                          "receipts",
+                          data.receipts.find((row) => row.id === r.id)!,
+                        )
+                      }
+                    >
+                      {r.id}
+                    </button>
+                  ) : (
+                    r.id
+                  ),
+                  fmt(r.amount, r.currency),
+                  fmt(r.status === "verified" ? r.amount : 0, r.currency),
+                  r.status === "verified"
+                    ? T("已核实并核销", "Verified & allocated")
+                    : r.status === "reversed"
+                      ? T("已冲正", "Reversed")
+                      : T("待核实", "Pending"),
+                ])}
+              />
+            </>
+          )}
+          {section === "items" && (
+            <details className="batch-details">
+              <summary>
+                {T("发运批次与履约明细", "Shipment batches and quantities")} (
+                {shipments.length})
+              </summary>{" "}
+              <Table
+                heads={[
+                  T("方式 / 承运商", "Mode / Carrier"),
+                  T("运单 / 柜号", "Tracking / Container"),
+                  T("商品 / 数量", "Item / Quantity"),
+                  T("预计到达", "Arrival"),
+                  T("签收", "Delivery"),
+                ]}
+                rows={shipments.map((s) => [
+                  `${s.mode || "—"} · ${s.carrier}`,
                   <>
-                    {T("已签收", "Delivered")} {day(s.deliveredAt)}
-                  </>
-                ) : role === "manager" ? (
-                  <button className="btn" onClick={() => onDeliver(s)}>
-                    {T("登记签收", "Record delivery")}
-                  </button>
-                ) : (
-                  T("运输中", "In transit")
-                ),
-              ])}
-            />
-            {!portal && (
-              <>
-                <h3>{T("分批履约数量", "Batch quantities")}</h3>
-                <Table
-                  heads={[
-                    "SKU",
-                    T("有效数量", "Quantity"),
-                    T("已生产", "Produced"),
-                    T("已发货", "Shipped"),
-                    T("已签收", "Delivered"),
-                  ]}
-                  rows={items.map((i: any) => [
-                    i.sku,
-                    i.qty,
-                    i.produced,
-                    i.shipped,
-                    i.delivered,
-                  ])}
-                />
-              </>
-            )}
-          </details>
+                    {s.tracking}
+                    <small className="sub">{s.container || "—"}</small>
+                  </>,
+                  `${items.find((i: any) => i.product === s.product)?.name || s.product} × ${s.qty}`,
+                  day(s.eta),
+                  s.delivered ? (
+                    <>
+                      {T("已签收", "Delivered")} {day(s.deliveredAt)}
+                    </>
+                  ) : role === "manager" ? (
+                    <button className="btn" onClick={() => onDeliver(s)}>
+                      {T("登记签收", "Record delivery")}
+                    </button>
+                  ) : (
+                    T("运输中", "In transit")
+                  ),
+                ])}
+              />
+              {!portal && (
+                <>
+                  <h3>{T("分批履约数量", "Batch quantities")}</h3>
+                  <Table
+                    heads={[
+                      "SKU",
+                      T("有效数量", "Quantity"),
+                      T("已生产", "Produced"),
+                      T("已发货", "Shipped"),
+                      T("已签收", "Delivered"),
+                      T("待发", "Still to ship"),
+                    ]}
+                    rows={items.map((i: any) => [
+                      i.sku,
+                      i.qty,
+                      i.produced,
+                      i.shipped,
+                      i.delivered,
+                      Math.max(i.qty - (i.shipped || 0), 0),
+                    ])}
+                  />
+                </>
+              )}
+            </details>
+          )}
+          {section === "contracts" && (
+            <section>
+              <h3>{T("合同档案", "Contracts")}</h3>
+              <Table
+                heads={[
+                  T("文件", "Document"),
+                  T("版本", "Version"),
+                  T("签署状态", "Signing status"),
+                  T("签署日期", "Signing date"),
+                  ...(contractRowActions ? [T("操作", "Actions")] : []),
+                ]}
+                rows={contracts.map((c) => [
+                  c.bytes ? (
+                    <a href={"/api/v1/contracts/" + c.id + "/download"}>
+                      {c.name} · PDF
+                    </a>
+                  ) : (
+                    c.name
+                  ),
+                  "V" + c.version,
+                  c.status === "signed"
+                    ? T("已签署", "Signed")
+                    : T("待签署", "Awaiting signature"),
+                  day(c.signedAt),
+                  ...(contractRowActions ? [contractRowActions(c)] : []),
+                ])}
+              />
+              {contractActions}
+            </section>
+          )}
         </>
       )}
       {!portal && !isOrder && (
@@ -466,7 +600,7 @@ export function BusinessDetail({
           />
         </>
       )}
-      {!portal && (
+      {!portal && (!isOrder || section === "contracts") && (
         <>
           <h3>内部业务时间线</h3>
           <div className="crm-timeline">
@@ -586,6 +720,8 @@ export function RequestDialog({
   items,
   setItems,
   draft,
+  catalogueCurrency,
+  saved,
   onChange,
   onDiscard,
   onClose,
@@ -598,6 +734,8 @@ export function RequestDialog({
   items: any[];
   setItems: (items: any[]) => void;
   draft: RequestDraft;
+  catalogueCurrency: string;
+  saved: boolean;
   onChange: (draft: RequestDraft) => void;
   onDiscard: () => void;
   onClose: () => void;
@@ -607,11 +745,27 @@ export function RequestDialog({
   const { customer, currency } = draft;
   const [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const [pendingCurrency, setPendingCurrency] = useState("");
+  const total = (code: string) => {
+    let cents = 0;
+    for (const item of items) {
+      const price = productPrice(
+        products.find((p) => p.id === item.product),
+        code,
+      );
+      if (price === null) return null;
+      cents += Math.round(price * 100) * item.qty;
+    }
+    return cents / 100;
+  };
+  const unavailable = items.some(
+    (item) => !products.some((p) => p.id === item.product),
+  );
   const update = (key: keyof RequestDraft, value: string) =>
     onChange({ ...draft, [key]: value });
   return (
     <Dialog
-      title={T("提交采购需求", "Submit purchase request")}
+      title={T("提交采购需求", "Submit purchase request") + " · " + currency}
       closeDisabled={busy}
       onClose={() => {
         if (!busy) onClose();
@@ -639,7 +793,7 @@ export function RequestDialog({
           <button
             form="purchase-request"
             className="btn primary"
-            disabled={busy || !items.length}
+            disabled={busy || !items.length || unavailable || !!pendingCurrency}
           >
             {busy
               ? T("正在提交…", "Submitting…")
@@ -652,7 +806,7 @@ export function RequestDialog({
         id="purchase-request"
         onSubmit={async (e) => {
           e.preventDefault();
-          if (busy) return;
+          if (busy || !items.length || unavailable || pendingCurrency) return;
           setBusy(true);
           setError("");
           try {
@@ -669,7 +823,16 @@ export function RequestDialog({
         }}
       >
         <fieldset disabled={busy} className="request-fields">
-          <PricingNote product={products[0]} en={en} />
+          {portal && (
+            <p className="draft-currencies">
+              {T("公司约定币种", "Company currency")}{" "}
+              <strong>{customers[0]?.currency || "—"}</strong>
+              {" · "}
+              {T("目录参考币种", "Catalogue currency")}{" "}
+              <strong>{catalogueCurrency}</strong>
+            </p>
+          )}
+          <PricingNote product={products[0]} en={en} currency={currency} />
           <div className="notice-box">
             {T(
               "申请不是正式订单；确认已审批并发布的报价后才生成订单。",
@@ -677,10 +840,20 @@ export function RequestDialog({
             )}
           </div>
           <p className="muted draft-hint">
-            {T(
-              "关闭后保留本次页面会话的草稿；刷新页面或退出账号会清空。",
-              "Closing keeps this draft for this page session. Refreshing or signing out clears it.",
-            )}
+            {portal
+              ? saved
+                ? T(
+                    "草稿已保存，可在此浏览器登录同一账号继续。",
+                    "Draft saved in this browser for this account.",
+                  )
+                : T(
+                    "无法在此浏览器保存草稿。请在关闭前提交或复制需求。",
+                    "Draft storage unavailable. Submit or copy your request before closing.",
+                  )
+              : T(
+                  "关闭后保留本次页面会话的草稿；刷新页面或退出账号会清空。",
+                  "Closing keeps this draft for this page session. Refreshing or signing out clears it.",
+                )}
           </p>
           <div className="form-grid">
             {!portal && (
@@ -734,8 +907,9 @@ export function RequestDialog({
             <label>
               {T("币种", "Currency")}
               <select
+                aria-label={T("币种", "Currency")}
                 value={currency}
-                onChange={(e) => update("currency", e.target.value)}
+                onChange={(e) => setPendingCurrency(e.target.value)}
               >
                 <option>CNY</option>
                 <option>USD</option>
@@ -761,7 +935,51 @@ export function RequestDialog({
               />
             </label>
           </div>
+          {pendingCurrency && (
+            <div className="notice-box" role="status">
+              <strong>
+                {T("核对本次申请币种", "Review request currency")}
+              </strong>
+              <p>
+                {currency} {fmt(total(currency), currency)} → {pendingCurrency}{" "}
+                {fmt(total(pendingCurrency), pendingCurrency)}
+              </p>
+              <p>
+                {products[0]?.pricingFx
+                  ? `1 USD = ${products[0].pricingFx.rate} CNY · ${products[0].pricingFx.date}`
+                  : T(
+                      "暂无可用汇率，美元参考价待确认。",
+                      "USD reference prices await an exchange rate.",
+                    )}
+              </p>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => setPendingCurrency("")}
+              >
+                {T("取消", "Cancel")}
+              </button>
+              <button
+                type="button"
+                className="btn primary"
+                onClick={() => {
+                  update("currency", pendingCurrency);
+                  setPendingCurrency("");
+                }}
+              >
+                {T("确认使用", "Use")} {pendingCurrency}
+              </button>
+            </div>
+          )}
           <h3>{T("商品清单", "Requested products")}</h3>
+          {unavailable && (
+            <p role="alert">
+              {T(
+                "部分商品已下架，请移除或重新选择。",
+                "Some products are unavailable. Remove or replace them.",
+              )}
+            </p>
+          )}
           {items.map((i, index) => {
             const p = products.find((p) => p.id === i.product);
             return (
@@ -773,11 +991,16 @@ export function RequestDialog({
                     const p = products.find((p) => p.id === e.target.value)!;
                     setItems(
                       items.map((v, n) =>
-                        n === index ? { product: p.id, qty: p.moq } : v,
+                        n === index ? { product: p.id, qty: p.moq || 1 } : v,
                       ),
                     );
                   }}
                 >
+                  {!p && (
+                    <option value={i.product}>
+                      {T("商品已下架", "Unavailable product")}
+                    </option>
+                  )}
                   {products.map((p) => (
                     <option key={p.id} value={p.id}>
                       {p.sku} · {en ? p.en : p.name}
@@ -785,7 +1008,10 @@ export function RequestDialog({
                   ))}
                 </select>
                 <label>
-                  {T("数量 · 起订量", "Quantity · MOQ")} {p?.moq}
+                  {T("数量", "Quantity")} ·{" "}
+                  {p?.moq
+                    ? `MOQ ${p.moq}`
+                    : T("起订量待确认", "MOQ on request")}
                   <input
                     type="number"
                     min={p?.moq || 1}
@@ -804,8 +1030,13 @@ export function RequestDialog({
                   />
                 </label>
                 <span>
+                  <small className="sub">
+                    {T("单价", "Unit price")}{" "}
+                    {fmt(productPrice(p, currency), currency)} /{" "}
+                    {productUnit(p, en)}
+                  </small>
                   {fmt(
-                    currency === "USD" && p?.usd == null
+                    productPrice(p, currency) === null
                       ? null
                       : i.qty * (currency === "USD" ? p?.usd : p?.price),
                     currency,
@@ -832,7 +1063,7 @@ export function RequestDialog({
               const p = products.find(
                 (p) => !items.some((i) => i.product === p.id),
               );
-              if (p) setItems([...items, { product: p.id, qty: p.moq }]);
+              if (p) setItems([...items, { product: p.id, qty: p.moq || 1 }]);
             }}
           >
             <Plus size={16} />
@@ -843,16 +1074,7 @@ export function RequestDialog({
               "参考合计（以正式报价为准）",
               "Reference total (subject to quotation)",
             )}
-            :{" "}
-            {fmt(
-              currency === "USD" && !products[0]?.pricingFx
-                ? null
-                : items.reduce((s, i) => {
-                    const p = products.find((p) => p.id === i.product);
-                    return s + i.qty * (currency === "USD" ? p?.usd : p?.price);
-                  }, 0),
-              currency,
-            )}
+            : {currency} {fmt(total(currency), currency)}
           </p>
           <label>
             {T("包装、定制及其他要求", "Packaging, customization & notes")}
@@ -870,115 +1092,5 @@ export function RequestDialog({
         </fieldset>
       </form>
     </Dialog>
-  );
-}
-
-export function DataCenter({
-  onOpen,
-  onImport,
-  canImportProducts,
-}: {
-  onOpen: (kind: string, id: string) => void;
-  onImport: (kind: string) => void;
-  canImportProducts: boolean;
-}) {
-  const [q, setQ] = useState(""),
-    [results, setResults] = useState<any[]>([]),
-    [error, setError] = useState("");
-  return (
-    <>
-      <form
-        className="crm-toolbar card"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          try {
-            const r = await fetch("/api/v1/search?q=" + encodeURIComponent(q)),
-              v = await r.json();
-            if (!r.ok) throw Error(v.message);
-            setResults(v);
-            setError("");
-          } catch (e) {
-            setError((e as Error).message);
-          }
-        }}
-      >
-        <Search />
-        <input
-          aria-label="全局搜索"
-          placeholder="客户、商品、报价、订单编号…"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-        />
-        <button className="btn primary">搜索</button>
-      </form>
-      {error && <p role="alert">{error}</p>}
-      <Table
-        heads={["类型", "名称 / 编号", "说明", "操作"]}
-        rows={results.map((r) => [
-          (
-            {
-              products: "商品",
-              customers: "客户",
-              quotes: "报价",
-              orders: "订单",
-              bills: "供应商账单",
-              remittances: "对外汇款",
-              freights: "海运费",
-              freightPayments: "海运付款",
-            } as Record<string, string>
-          )[r.kind],
-          r.title,
-          r.description,
-          <button className="btn" onClick={() => onOpen(r.kind, r.id)}>
-            查看
-          </button>,
-        ])}
-      />
-      <div className="introcard">
-        <small>SHARED DATA / TRUSTED SOURCE</small>
-        <h2>数据不只存起来，更要用起来。</h2>
-        <p>
-          产品资料内部共享，客户按负责人授权，成本独立分级。检索、导出与附件均遵循当前账号权限。
-        </p>
-      </div>
-      <div className="data-cards">
-        {[
-          ["products", "商品与销售价格"],
-          ["customers", "客户基础档案"],
-          ["orders", "历史销售订单与明细"],
-          ...(canImportProducts
-            ? [
-                ["openingStock", "期初库存"],
-                ["openingAR", "期初应收"],
-              ]
-            : []),
-        ].map(([key, title]) => (
-          <section className="card" key={key}>
-            <h3>{title}</h3>
-            <div className="actions">
-              {!key.startsWith("opening") && (
-                <a className="btn" href={"/api/v1/export/" + key}>
-                  导出 CSV
-                </a>
-              )}
-              <a className="btn" href={"/api/v1/templates/" + key}>
-                字段模板
-              </a>
-              {(key === "customers" || canImportProducts) && (
-                <button className="btn" onClick={() => onImport(key)}>
-                  导入预检
-                </button>
-              )}
-            </div>
-            {key === "orders" && (
-              <p className="muted">
-                每行一个
-                SKU，同一外部订单编号合并明细。先导入客户与产品，再导入订单与期初应收。
-              </p>
-            )}
-          </section>
-        ))}
-      </div>
-    </>
   );
 }

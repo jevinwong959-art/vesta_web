@@ -16,17 +16,24 @@ export function quantitySummary(items: any[], en = false): string {
   return [...totals].map(([unit, qty]) => `${qty} ${unit}`).join(" / ");
 }
 
-export const displayCurrency = (en: boolean) => (en ? "USD" : "CNY");
 export const productPrice = (p: any, currency: string): number | null =>
   currency === "USD" ? (p?.usd ?? null) : (p?.price ?? null);
 
-export function PricingNote({ product, en }: { product: any; en: boolean }) {
+export function PricingNote({
+  product,
+  en,
+  currency = "CNY",
+}: {
+  product: any;
+  en: boolean;
+  currency?: string;
+}) {
   const fx = product?.pricingFx;
   const T = (a: string, b: string) => (en ? b : a);
   return (
     <div className="notice-box pricing-note">
       <div role="status">
-        {T("产品参考价 · CNY。", "Reference prices · USD.")}{" "}
+        {T("参考价格", "Reference prices")} · {currency}{" "}
         {fx ? (
           <>
             {fx.simulated && (

@@ -1,3 +1,4 @@
+import { productCopy } from "./product-copy";
 import { chromium } from "playwright-core";
 import { RecordData } from "./db";
 import Decimal from "decimal.js";
@@ -49,6 +50,7 @@ export async function quotationPdf(q: RecordData, en: boolean) {
       [t("说明", "Notes"), q.note],
     ];
     const lines = q.items
+      .map(productCopy)
       .map((i: any) =>
         row([
           i.sku,

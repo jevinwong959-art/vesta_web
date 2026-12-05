@@ -82,6 +82,11 @@ export async function detailView(u: User, kind: string, id: string) {
                 )[a.action] || a.action,
               actorName: names[a.actor] || a.actor,
             }));
+    const accountOwner =
+      u.role !== "customer" && ["orders", "quotes"].includes(kind)
+        ? row.customerSnapshot?.owner ||
+          (await db.get("customers", row.customer))?.owner
+        : undefined;
     return {
       ...row,
       payments,
@@ -90,7 +95,7 @@ export async function detailView(u: User, kind: string, id: string) {
       ),
       ...(u.role !== "customer"
         ? {
-            ownerName: names[row.createdBy],
+            ownerName: names[accountOwner] || names[row.createdBy],
             approvalLog: row.approvalLog?.map((a: any) => ({
               ...a,
               actorName: names[a.actor] || a.actor,

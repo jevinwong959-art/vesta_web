@@ -12,10 +12,22 @@ import { PDFDocument } from "pdf-lib";
 import { SMTPServer } from "smtp-server";
 import { startDatabase } from "../scripts/database.mjs";
 
+async function navigate(page, name) {
+  const nav = page.locator("#workspace-navigation");
+  const target = nav.getByRole("button", { name, exact: true });
+  if (!(await target.isVisible())) {
+    const group = nav.locator(".workspace-nav-group").filter({
+      has: page.getByRole("button", { name, exact: true, includeHidden: true }),
+    });
+    await group.locator(".group-toggle").click();
+  }
+  await target.click();
+}
+
 async function verifyCataloguePreview(staff, originalPage, expectedSkus = []) {
   const button = (scope, name) =>
     scope.getByRole("button", { name, exact: true });
-  await button(staff.locator("nav"), originalPage).click();
+  await navigate(staff, originalPage);
   const entry = button(staff.locator(".top-actions"), "客户门户");
   assert.equal(
     await entry.evaluate((el) => el.previousElementSibling?.textContent),
@@ -32,7 +44,7 @@ async function verifyCataloguePreview(staff, originalPage, expectedSkus = []) {
   await entry.click();
   assert.equal((await catalogue).status(), 200);
   await staff.getByRole("heading", { name: "产品目录", exact: true }).waitFor();
-  for (const name of ["我的订单", "我的报价", "加入需求清单", "联系资料"])
+  for (const name of ["我的订单", "询价与报价", "加入需求清单", "联系资料"])
     assert.equal(await button(staff, name).count(), 0);
   assert.equal(
     await staff.getByRole("combobox", { name: "预览客户" }).count(),
@@ -76,7 +88,7 @@ async function verifySupplierAdvance(owner) {
   const button = (scope, name) =>
     scope.getByRole("button", { name, exact: true });
   const panel = owner.locator(".trade-panel");
-  await button(owner.locator("nav"), "供应商应付").click();
+  await navigate(owner, "供应商应付");
   await button(panel, "汇款记录").click();
   await button(panel, "新增汇款分摊").click();
   const form = panel.locator("form.trade-form");
@@ -164,8 +176,7 @@ async function verifySupplierAdvance(owner) {
 
 async function reconcileCards(p) {
   let n = 0;
-  const nav = async (s) =>
-    p.locator("nav").getByRole("button", { name: s, exact: true }).click();
+  const nav = (s) => navigate(p, s);
   const num = (t) => Number(t.replace(/[^0-9.-]/g, "")) || 0;
   const cells = async (s) =>
     s
@@ -205,27 +216,27 @@ async function reconcileCards(p) {
   }
   for (const s of [
     "询价申请",
-    "报价与审批",
+    "报价管理",
     "订单履约",
     "库存台账",
     "合同档案",
-    "回款管理",
-    "待办与提醒",
-    "客户与跟进",
+    "客户回款",
+    "我的待办",
+    "客户管理",
   ]) {
     await nav(s);
-    if (s === "待办与提醒")
+    if (s === "我的待办")
       await p
         .locator(".tabs")
         .getByRole("button", { name: "待处理", exact: true })
         .click();
-    for (const curr of s === "回款管理" ? ["CNY", "USD"] : ["CNY"]) {
-      if (s === "回款管理") await p.getByLabel("回款币种").selectOption(curr);
+    for (const curr of s === "客户回款" ? ["CNY", "USD"] : ["CNY"]) {
+      if (s === "客户回款") await p.getByLabel("回款币种").selectOption(curr);
       for (const card of await p.locator(".crm-stat").all()) {
         const val = await card.locator("strong").innerText(),
           title = await card.locator(".stat-label").innerText();
         await card.click();
-        if (s === "客户与跟进") {
+        if (s === "客户管理") {
           assert.equal(await p.locator("main tbody tr").count(), num(val));
           n++;
           continue;
@@ -243,7 +254,7 @@ async function reconcileCards(p) {
             reserved,
             rr.reduce((s, r) => s + num(r[2]), 0),
           );
-        } else if (s === "回款管理" && !title.includes("线索"))
+        } else if (s === "客户回款" && !title.includes("线索"))
           assert(
             Math.abs(num(val) - rr.reduce((s, r) => s + num(r[1]), 0)) < 0.01,
           );
@@ -366,8 +377,7 @@ test(
           () => !document.querySelector('button[aria-label="刷新"]')?.disabled,
         );
       };
-      const nav = (p, name) =>
-        p.locator("nav").getByRole("button", { name, exact: true }).click();
+      const nav = navigate;
       const login = async (p, user) => {
         await p.locator('input[autocomplete="username"]').fill(user);
         await p.locator("input[type=password]").fill(password);
@@ -375,8 +385,14 @@ test(
         await p.locator(".workspace").waitFor();
       };
       const save = async (p) => {
-        await button(p, "确认保存 / Save").click();
-        await p.locator(".modal form").waitFor({ state: "hidden" });
+        await p
+          .getByRole("button", {
+            name: /^(确认保存 \/ Save|保存草稿|Save draft)$/,
+          })
+          .click();
+        await p
+          .locator(".modal form, .quote-editor form")
+          .waitFor({ state: "hidden" });
       };
       const owner = await page();
       const overviewRequests = [];
@@ -386,7 +402,7 @@ test(
       await login(owner, "director");
       await owner
         .locator("nav")
-        .getByRole("button", { name: "供应商应付", exact: true })
+        .getByRole("button", { name: "资金与结算", exact: true })
         .waitFor();
       owner.off("request", captureTradeRequest);
       assert(overviewRequests.includes("/api/v1/data/tradeAccess"));
@@ -396,7 +412,7 @@ test(
       assert.equal(await owner.locator(".commission-record").count(), 0);
       assert.equal(await owner.locator(".trade-panel form").count(), 0);
       await verifyCataloguePreview(owner, "销售提成");
-      await nav(owner, "客户与跟进");
+      await nav(owner, "客户管理");
       await owner
         .getByRole("button", { name: "快速录入", exact: true })
         .click();
@@ -468,7 +484,7 @@ test(
         .getByRole("button", { name: "关闭", exact: true })
         .first()
         .click();
-      await nav(owner, "待办与提醒");
+      await nav(owner, "我的待办");
       await owner.getByLabel("搜索任务").fill("已核对的虚构任务");
       assert.equal(await owner.locator(".task-record").count(), 1);
       await nav(owner, "供应商应付");
@@ -565,7 +581,7 @@ test(
       await remit.getByLabel("金额", { exact: true }).fill("60");
       await remit.getByRole("button", { name: "保存", exact: true }).click();
       await remit.getByRole("status").waitFor();
-      await nav(owner, "数据中心");
+      await button(owner, "全局检索").click();
       await owner.getByLabel("全局搜索").fill("FIXTURE-INV-580");
       await button(owner, "搜索").click();
       await owner
@@ -574,7 +590,7 @@ test(
         .getByRole("button", { name: "查看" })
         .click();
       await owner.getByText(/未付 20.00/).waitFor();
-      await nav(owner, "海运费");
+      await nav(owner, "海运与费用");
       await button(owner, "登记或编辑海运费").click();
       const voyage = owner.locator("form.trade-form");
       for (const [label, value] of [
@@ -615,7 +631,7 @@ test(
       );
       await verifySupplierAdvance(owner);
       await nav(owner, "经营总览");
-      await nav(owner, "权限与设置");
+      await nav(owner, "账号与权限");
       for (const [username, role] of [
         ["seller", "sales"],
         ["supervisor", "manager"],
@@ -653,6 +669,7 @@ test(
         ["成本 CNY", "30"],
       ])
         await owner.getByLabel(new RegExp(field)).fill(v);
+      await owner.getByLabel(/起订量与交期/).selectOption("yes");
       await save(owner);
       const buyer = await page();
       await button(buyer, "English").click();
@@ -699,17 +716,54 @@ test(
       assert.deepEqual(customerSkus, ["UAT-CUP"]);
       await verifyCataloguePreview(owner, "产品与价格", customerSkus);
       await verifyCataloguePreview(mgr, "库存台账", customerSkus);
-      await verifyCataloguePreview(sales, "销售提成", customerSkus);
+      await verifyCataloguePreview(sales, "我的销售业绩", customerSkus);
       await button(buyer, "加入需求清单").click();
       await button(buyer, "查看清单并提交需求").click();
+      const purchase = buyer.locator("#purchase-request");
+      assert.equal(
+        await purchase.getByLabel("币种", { exact: true }).inputValue(),
+        "CNY",
+      );
       await buyer.locator('input[name="address"]').fill("Fixture dock");
+      await button(buyer, "关闭").first().click();
+      await buyer.getByLabel("目录参考币种").selectOption("USD");
+      await button(buyer, "EN").click();
+      await button(buyer, "Review and submit").click();
+      await purchase.getByText(/Reference prices · CNY/).waitFor();
+      assert.equal(
+        await purchase.getByLabel("Currency", { exact: true }).inputValue(),
+        "CNY",
+      );
+      await purchase
+        .getByLabel("Currency", { exact: true })
+        .selectOption("USD");
+      await button(purchase, "Use USD").click();
+      await purchase.getByText(/Reference prices · USD/).waitFor();
+      await button(buyer, "Close").first().click();
+      await buyer.reload();
+      await button(buyer, "Review and submit").click();
+      assert.equal(
+        await purchase.getByLabel("Currency", { exact: true }).inputValue(),
+        "USD",
+      );
+      assert.equal(
+        await purchase.locator('input[name="address"]').inputValue(),
+        "Fixture dock",
+      );
+      await button(buyer, "Close").first().click();
+      await button(buyer, "中文").click();
+      await button(buyer, "查看清单并提交需求").click();
+      await purchase.getByText(/参考价格 · USD/).waitFor();
+      await purchase.getByLabel("币种", { exact: true }).selectOption("CNY");
+      await button(purchase, "确认使用 CNY").click();
+      await purchase.getByText(/参考价格 · CNY/).waitFor();
       await button(buyer, "提交申请").click();
       await refresh(sales);
       await nav(sales, "询价申请");
       await button(sales, "创建报价").first().click();
       await save(sales);
       await refresh(owner);
-      await nav(owner, "报价与审批");
+      await nav(owner, "报价管理");
       await button(owner, "整柜核价").first().click();
       const costPanel = owner
         .locator("details.trade-panel")
@@ -730,11 +784,11 @@ test(
         .getByRole("button", { name: "关闭", exact: true })
         .last()
         .click();
-      await nav(sales, "报价与审批");
+      await nav(sales, "报价管理");
       await button(sales, "查看详情").click();
       await button(sales, "提交审批").click();
       await refresh(mgr);
-      await nav(mgr, "报价与审批");
+      await nav(mgr, "报价管理");
       await button(mgr, "查看详情").click();
       await button(mgr, "退回修改").click();
       await mgr.getByLabel(/退回原因/).fill("Clarify terms");
@@ -794,7 +848,7 @@ test(
         await new Promise((ok) => setTimeout(ok, 200));
       }
       await refresh(buyer);
-      await nav(buyer, "我的报价");
+      await nav(buyer, "询价与报价");
       await button(buyer, "查看详情").click();
       const download = buyer.waitForEvent("download");
       await buyer.getByText("下载正式 PDF", { exact: true }).click();
@@ -812,9 +866,17 @@ test(
       await button(mgr, "申请调整").click();
       const adj = mgr.locator(".modal");
       await adj.locator("input[type=number]").fill("40");
+      await adj.getByText("UAT-CUP", { exact: true }).waitFor();
+      await adj.getByText("40 件", { exact: true }).waitFor();
+      await adj.getByLabel("调整方向").selectOption("remove");
+      await adj.getByText(/预计库存低于已预留数量/).waitFor();
+      assert.equal(await button(adj, "提交调整申请").isDisabled(), true);
+      await adj.getByLabel("调整方向").selectOption("add");
       await adj.getByLabel(/调整依据/).fill("Opening count");
-      await save(mgr);
+      await button(adj, "提交调整申请").click();
+      await adj.waitFor({ state: "hidden" });
       await refresh(owner);
+      await button(owner, "调整记录").click();
       await button(owner, "批准调整").click();
       const order = async (p) => {
         await refresh(p);
@@ -823,13 +885,17 @@ test(
       };
       async function receipt(value, ref) {
         await order(owner);
-        await button(owner, "登记回款").click();
-        await owner.getByLabel(/金额 \/ Amount/).fill(value);
+        await button(owner, "提交回款线索").click();
+        await owner.getByLabel(/^金额/).fill(value);
         await owner.getByLabel("分配金额").fill(value);
         await owner.getByLabel(/银行交易号/).fill(ref);
-        await owner.getByLabel(/说明 \/ Note/).fill("Fixture transfer");
-        await save(owner);
-        await nav(owner, "回款管理");
+        await owner.getByLabel(/^说明/).fill("Fixture transfer");
+        await owner
+          .getByRole("dialog")
+          .getByRole("button", { name: "提交回款线索", exact: true })
+          .click();
+        await owner.locator(".modal form").waitFor({ state: "hidden" });
+        await nav(owner, "客户回款");
         await button(owner, "回款流水").click();
         await button(owner, "核实到账").click();
         await button(owner, "确认核实到账并核销").click();
@@ -866,6 +932,7 @@ test(
       await batch("分批发运", 60, true);
       for (let i = 0; i < 2; i++) {
         await order(mgr);
+        await button(mgr, "商品与履约").click();
         await mgr.locator(".batch-details summary").click();
         await button(mgr, "登记签收").first().click();
         await save(mgr);
@@ -889,7 +956,7 @@ test(
       await ledger.getByText(/COM-UAT-700/).waitFor();
       await personalTotals.getByText("可发 140.00", { exact: true }).waitFor();
       await refresh(sales);
-      await nav(sales, "销售提成");
+      await nav(sales, "我的销售业绩");
       await sales.getByRole("heading", { name: "我的销售业绩" }).waitFor();
       assert.equal(await button(sales, "返回人员总览").count(), 0);
       assert.equal(await button(sales, "默认提成率").count(), 0);
@@ -929,6 +996,10 @@ test(
       await owner.setViewportSize({ width: 1440, height: 960 });
       await refresh(owner);
       await nav(owner, "合同档案");
+      await owner
+        .locator("summary")
+        .filter({ hasText: "上传合同文件" })
+        .click();
       const contract = await PDFDocument.create();
       contract.addPage();
       await owner.locator('input[name="file"]').setInputFiles({
@@ -939,7 +1010,8 @@ test(
       await button(owner, "上传合同").click();
       await owner.locator('a[href$="/download"]').first().waitFor();
       await refresh(buyer);
-      await button(buyer, "合同").click();
+      await nav(buyer, "我的订单");
+      await button(buyer, "合同档案").click();
       const contractDownload = buyer.waitForEvent("download");
       await buyer.locator('a[href$="/download"]').first().click();
       assert(await (await contractDownload).path());
@@ -952,7 +1024,7 @@ test(
       await nav(sales, "询价申请");
       await button(sales, "创建报价").click();
       await save(sales);
-      await nav(sales, "报价与审批");
+      await nav(sales, "报价管理");
       await sales
         .locator("tr")
         .filter({ hasText: "草稿" })
@@ -960,7 +1032,7 @@ test(
         .click();
       await button(sales, "提交审批").click();
       await refresh(mgr);
-      await nav(mgr, "报价与审批");
+      await nav(mgr, "报价管理");
       await mgr
         .locator("tr")
         .filter({ hasText: /待审批|审批中/ })
@@ -977,7 +1049,7 @@ test(
         .click();
       await button(sales, "发布给客户").click();
       await refresh(buyer);
-      await nav(buyer, "我的报价");
+      await nav(buyer, "询价与报价");
       await buyer
         .locator("tr")
         .filter({ hasText: "已批准" })
@@ -1028,8 +1100,59 @@ test(
       await owner.locator('img[src*="/api/v1/products/"]').waitFor();
       await nav(owner, "经营总览");
       await reconcileCards(owner);
+      const caseProduct = {
+        id: "UAT-CASE",
+        sku: "UAT-CASE",
+        name: "虚构箱装商品",
+        en: "Fictional case",
+        unit: "箱",
+        stock: 18,
+        reserved: 3,
+        safe: 2,
+        moq: 1,
+        lead: 8,
+        category: "杯具",
+        price: 20,
+        listed: false,
+      };
+      await db.query(
+        "INSERT INTO records(kind,id,data) VALUES('products',$1,$2)",
+        [caseProduct.id, JSON.stringify(caseProduct)],
+      );
+      await refresh(mgr);
+      await nav(mgr, "库存台账");
+      await mgr
+        .getByRole("row")
+        .filter({ hasText: caseProduct.sku })
+        .getByRole("button", { name: "申请调整" })
+        .click();
+      const caseRequest = mgr.getByRole("dialog", { name: "库存调整申请" });
+      await caseRequest.getByText("18 箱", { exact: true }).waitFor();
+      await caseRequest.getByLabel("调整方向").selectOption("remove");
+      await caseRequest.getByLabel(/调整数量/).fill("4");
+      await caseRequest.getByText("14 箱", { exact: true }).waitFor();
+      await mgr.setViewportSize({ width: 1366, height: 768 });
+      await caseRequest.screenshot({
+        path: join(root, "stock-adjustment.png"),
+      });
+      await caseRequest.press("Escape");
+      await mgr.setViewportSize({ width: 1440, height: 900 });
+      await mgr.screenshot({ path: join(root, "manager-stock.png") });
+      assert.equal(
+        (
+          await db.query(
+            "SELECT data->>'stock' AS qty FROM records WHERE kind='products' AND id=$1",
+            [caseProduct.id],
+          )
+        ).rows[0].qty,
+        "18",
+      );
       await nav(owner, "产品与价格");
-      await button(owner, "编辑").click();
+      await owner
+        .getByRole("row")
+        .filter({ hasText: "UAT-CUP" })
+        .getByRole("button", { name: "编辑" })
+        .click();
       await db.query(
         "DELETE FROM sessions WHERE user_id=(SELECT id FROM users WHERE username='director')",
       );
@@ -1045,10 +1168,14 @@ test(
         }),
       );
       await refresh(owner);
-      await owner.getByText(/连接失败，上次同步/).waitFor();
+      await owner.getByText(/暂时无法同步/).waitFor();
       await owner.unroute("**/api/v1/health");
       await refresh(owner);
-      await owner.getByText("本地数据库已连接", { exact: true }).waitFor();
+      await owner.getByText(/暂时无法同步/).waitFor({ state: "hidden" });
+      assert.equal(
+        await owner.getByText("本地数据库已连接", { exact: true }).count(),
+        0,
+      );
       const resetPage = await page();
       await button(resetPage, "忘记密码？").click();
       await resetPage

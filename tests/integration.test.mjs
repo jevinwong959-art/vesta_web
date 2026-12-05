@@ -1186,6 +1186,23 @@ test("formal quote CSV is public-field only, scoped, and ordinary databases cann
   const csv = await response.text();
   assert(csv.includes("SKU") && csv.includes("规格"));
   assert(!/成本|cost|margin|approval/i.test(csv));
+  const english = await (
+    await fetch(url + "quotes/" + q.id + "/items.csv?lang=en", {
+      headers: { Cookie: users.buyer.cookie },
+    })
+  ).text();
+  assert(english.includes('"Specifications"'));
+  for (const item of q.items) {
+    const amounts = [
+      item.qty,
+      item.price,
+      Number((item.qty * item.price).toFixed(2)),
+      q.currency,
+    ]
+      .map((value) => '"' + value + '"')
+      .join(",");
+    assert(csv.includes(amounts) && english.includes(amounts));
+  }
   await request("buyer2", "quotes/" + q.id + "/items.csv", undefined, 403);
   await request("owner", "reference/reset", {}, 403);
   const preview = await request(
@@ -1802,6 +1819,63 @@ test("new teams exclude other owners and exported orders and attachments", async
     })
   ).text();
   assert.equal(csv.trim().split("\n").length, 1);
+  const otherCustomer = await act("isolated", "customer-save", {
+    name: "另一团队样本",
+    en: "Other team fixture",
+    country: "CN",
+    contact: "Sample",
+    email: "second-team@fixture.example",
+    address: "Fixture address",
+    currency: "USD",
+  });
+  const otherOrder = {
+    id: "REVIEW-TEAM-ORDER",
+    customer: otherCustomer.id,
+    currency: "USD",
+    total: 48,
+    paid: 0,
+    status: "confirmed",
+    items: [],
+    createdBy: users.isolated.id,
+  };
+  await client.query(
+    "INSERT INTO records(kind,id,data) VALUES('orders',$1,$2)",
+    [otherOrder.id, JSON.stringify(otherOrder)],
+  );
+  try {
+    const firstTeamOrder = (await request("manager", "data/orders"))[0];
+    assert(firstTeamOrder);
+    for (const [who, own, other] of [
+      ["manager", firstTeamOrder.id, otherOrder.id],
+      ["isolated", otherOrder.id, firstTeamOrder.id],
+    ]) {
+      const orders = await request(who, "data/orders");
+      assert(orders.some((o) => o.id === own));
+      assert(!orders.some((o) => o.id === other));
+      assert(
+        (await request(who, "search?q=" + own)).some((hit) => hit.id === own),
+      );
+      assert(
+        !(await request(who, "search?q=" + other)).some(
+          (hit) => hit.id === other,
+        ),
+      );
+      assert.equal((await request(who, "detail/orders/" + own)).id, own);
+      await request(who, "detail/orders/" + other, undefined, 404);
+      const exported = await (
+        await fetch(url + "export/orders", {
+          headers: { Cookie: users[who].cookie },
+        })
+      ).text();
+      assert(exported.includes(own));
+      assert(!exported.includes(other));
+    }
+  } finally {
+    await client.query(
+      "DELETE FROM records WHERE (kind='orders' AND id=$1) OR (kind='customers' AND id=$2)",
+      [otherOrder.id, otherCustomer.id],
+    );
+  }
 });
 test("long quotations paginate in Chinese and English", async () => {
   const { quotationPdf } = await import("../dist/server/quotation.js");
@@ -2718,7 +2792,19 @@ test("staff catalogue matches the customer product list and leaves the employee 
       "INSERT INTO records(kind,id,data) VALUES ('products',$1,$2)",
       [
         id,
-        { id, sku: id, name: id, listed: id === listed, price: 50, cost: 30 },
+        {
+          id,
+          sku: id,
+          name: id,
+          listed: id === listed,
+          price: 50,
+          cost: 30,
+          spec: "蓝色杯身。原售价USD 2/箱；起订量1箱、交期15天为演示默认值，可修改。",
+          specEn:
+            "Blue cup. Source price USD 2/box; MOQ and lead time are demo defaults.",
+          moq: 1,
+          lead: 15,
+        },
       ],
     );
   }
@@ -2738,6 +2824,17 @@ test("staff catalogue matches the customer product list and leaves the employee 
       201,
     );
   const real = await request("buyer", "data/products");
+  const product = real.find((p) => p.id === listed);
+  assert.equal(product.spec, "蓝色杯身。");
+  assert.equal(product.specEn, "Blue cup.");
+  assert.equal(product.termsConfirmed, false);
+  for (const field of ["internalNotes", "moq", "lead"])
+    assert.equal(field in product, false);
+  const internalProduct = (await request("manager", "data/products")).find(
+    (p) => p.id === listed,
+  );
+  assert.match(internalProduct.internalNotes, /原售价USD/);
+  assert.equal(internalProduct.moq, 1);
   const realPhoto = await fetch(url + "products/" + listed + "/photo", {
     headers: { cookie: users.buyer.cookie },
   });

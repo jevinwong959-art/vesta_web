@@ -244,11 +244,12 @@ console.log(
   "Reference database ready: vesta_reference; fixed display date 2026-10-20. Normal database unchanged.",
 );
 if (process.argv.includes("--serve")) {
+  const port = process.env.VESTA_REFERENCE_PORT || "3101";
   const child = spawn(process.execPath, ["dist/server/main.js"], {
     env: {
       ...process.env,
-      PORT: "3101",
-      APP_ORIGINS: "http://127.0.0.1:3101,http://localhost:3101",
+      PORT: port,
+      APP_ORIGINS: `http://127.0.0.1:${port},http://localhost:${port}`,
       FX_AUTO: "false",
       REFERENCE_DATE: "2026-10-20",
       UPLOAD_DIR: ".local/reference-uploads",

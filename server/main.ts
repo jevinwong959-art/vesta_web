@@ -1,3 +1,4 @@
+import { productCopy } from "./product-copy";
 import "reflect-metadata";
 import { tradeErrorDetails, TradeFieldError } from "./trade-errors";
 import "dotenv/config";
@@ -429,6 +430,7 @@ class Api {
   }
   @Get("quotes/:id/items.csv") async quoteItems(
     @Param("id") id: string,
+    @Query("lang") lang: string,
     @Req() req: Request,
     @Res() res: Response,
   ) {
@@ -437,16 +439,28 @@ class Api {
     if (!q || !["approved", "accepted"].includes(q.status))
       throw new ForbiddenException();
     const rows = [
-      ["SKU", "商品", "规格", "数量", "单价", "金额", "币种"],
-      ...q.items.map((i: any) => [
-        i.sku,
-        i.name,
-        i.spec,
-        i.qty,
-        i.price,
-        Number((i.qty * i.price).toFixed(2)),
-        q.currency,
-      ]),
+      lang === "en"
+        ? [
+            "SKU",
+            "Product",
+            "Specifications",
+            "Quantity",
+            "Unit price",
+            "Amount",
+            "Currency",
+          ]
+        : ["SKU", "商品", "规格", "数量", "单价", "金额", "币种"],
+      ...q.items
+        .map(productCopy)
+        .map((i: any) => [
+          i.sku,
+          lang === "en" ? i.en || i.name : i.name,
+          lang === "en" ? i.specEn || i.spec : i.spec,
+          i.qty,
+          i.price,
+          Number((i.qty * i.price).toFixed(2)),
+          q.currency,
+        ]),
     ];
     const cell = (v: any) =>
       '"' +
