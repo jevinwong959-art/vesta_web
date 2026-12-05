@@ -31,9 +31,17 @@ import {
   financialKinds,
   rights,
 } from "./trade-finance";
+import { productCopy } from "./product-copy";
 import { cataloguePricing } from "./pricing";
 import { withProductPhoto } from "./product-photo";
-import { latestRate, stale, refreshRates, chinaDay } from "./fx";
+import {
+  isDemoRate,
+  isQueriedRate,
+  latestRate,
+  stale,
+  refreshRates,
+  chinaDay,
+} from "./fx";
 
 const text = z.string().trim().min(1).max(500);
 const amount = z.coerce
@@ -86,7 +94,7 @@ const publicFields: Record<string, string> = {
   customers:
     "id name en country contact phone email currency address assignedContact",
   products:
-    "id sku kind name en category spec specEn unit safe stock reserved price usd lead moq pricingFx photo",
+    "id sku kind name en category categoryEn spec specEn termsConfirmed unit safe stock reserved price usd lead moq pricingFx photo",
   inquiries:
     "id customer product qty type currency address eta note status items order createdAt",
   quotes:
@@ -104,8 +112,15 @@ const publicFields: Record<string, string> = {
   assignedContact: "name",
 };
 function publicRecord(kind: string, row: any): any {
+  if (kind === "products" || kind === "items") row = productCopy(row);
   const result: any = {};
   for (const key of (publicFields[kind] || "").split(" ")) {
+    if (
+      kind === "products" &&
+      row.termsConfirmed === false &&
+      ["lead", "moq"].includes(key)
+    )
+      continue;
     const value = row[key];
     if (value === undefined) continue;
     if (value === null) {
@@ -243,7 +258,8 @@ export async function listData(u: User, kind: string): Promise<RecordData[]> {
     let rows = await db.all(kind);
     if (kind === "settings" && u.role !== "owner")
       rows = rows.filter((r) => ["rules", "fx-status"].includes(r.id));
-    if (kind === "products") rows = await cataloguePricing(db, rows);
+    if (kind === "products")
+      rows = (await cataloguePricing(db, rows)).map(productCopy);
     if (kind === "settings" && u.role === "sales")
       rows = rows
         .filter((r) => r.id === "rules")
@@ -489,6 +505,9 @@ async function performAction(
             name: text,
             en: text,
             category: text,
+            categoryEn: z.string().max(200).optional(),
+            internalNotes: z.string().max(3000).optional(),
+            termsConfirmed: z.boolean().optional(),
             listed: z.boolean().optional(),
             unit: z.string().trim().min(1).max(20).optional(),
             spec: z.string().max(500).optional(),
@@ -520,7 +539,7 @@ async function performAction(
         )
           fail("调整成本必须填写原因");
         out = await db.put("products", {
-          ...old,
+          ...(old ? productCopy(old) : {}),
           ...v,
           id: v.id || uid("P"),
           ...(photo ? { photo } : {}),
@@ -581,9 +600,14 @@ async function performAction(
           );
         const items = [];
         for (const i of input) {
-          const p = await required(db, "products", i.product);
-          if (p.listed === false) fail("商品已下架 / Product withdrawn");
-          if (i.qty < p.moq) fail("数量低于 MOQ / Quantity below the minimum");
+          const p = productCopy(await required(db, "products", i.product));
+          if (
+            p.listed === false ||
+            (u.role === "customer" && !listedInCatalogue(p, u.customer))
+          )
+            fail("商品不可选 / Product unavailable");
+          if (p.termsConfirmed !== false && i.qty < p.moq)
+            fail("数量低于 MOQ / Quantity below the minimum");
           items.push({
             ...i,
             name: p.name,
@@ -845,10 +869,18 @@ async function performAction(
         const fx =
           v.currency === "USD"
             ? v.fxId
-              ? await required(db, "rates", v.fxId)
+              ? previous?.fx?.id === v.fxId
+                ? previous.fx
+                : await required(db, "rates", v.fxId)
               : previous?.fx || (await latestRate(db))
             : undefined;
         if (v.currency === "USD" && !fx) fail("缺少可用汇率");
+        if (
+          fx?.simulated &&
+          (process.env.VESTA_MODE === "operations" ||
+            process.env.NODE_ENV === "production")
+        )
+          fail("正式运营不可采用模拟汇率");
         if (
           fx &&
           (fx.invalid ||
@@ -869,7 +901,7 @@ async function performAction(
         }> = [];
         let total = new Decimal(0);
         for (const item of v.items) {
-          const p = await required(db, "products", item.product);
+          const p = productCopy(await required(db, "products", item.product));
           if (p.listed === false) fail("商品已下架 / Product withdrawn");
           if (item.qty < p.moq) fail("商品数量低于 MOQ");
           const line = {
@@ -959,8 +991,14 @@ async function performAction(
         if (q.valid < businessDay()) fail("报价已过期");
         if (q.items.some((i: any) => i.cost == null))
           fail("存在未核定成本，请管理人员维护");
-        if (q.fx && stale(q.fx) && !q.fx.confirmedBy)
-          fail("汇率已过期，需管理确认或指定新版本");
+        if (
+          q.fx &&
+          stale(q.fx) &&
+          !isQueriedRate(q.fx) &&
+          !q.fx.confirmedBy &&
+          !isDemoRate(q.fx)
+        )
+          fail("历史汇率已过期，请在草稿中使用最近查询汇率");
         const rule = await required(db, "settings", "rules");
         const rate =
           q.currency === "USD" ? new Decimal(q.fx.rate) : new Decimal(1);

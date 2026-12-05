@@ -276,7 +276,7 @@ export function Commissions({
             {directory
               ? T("销售人员业绩", "Sales performance by person")
               : isSales
-                ? T("我的销售业绩", "My sales performance")
+                ? T("业绩与提成明细", "Performance and commission details")
                 : person?.name}
           </h2>
           <p>
@@ -289,6 +289,15 @@ export function Commissions({
           </p>
         </div>
         <div className="ledger-actions">
+          <details className="comm-basis">
+            <summary>{T("提成结算说明", "How commission is settled")}</summary>
+            <p>
+              {T(
+                "订单分类后锁定费率。订单总额乘以锁定费率得到订单提成。结清前按已核实并核销的预付款比例释放，结清后释放全部；当前可发为已释放金额扣除已发放金额，各币种分别结算。",
+                "Classification locks the rate. Total commission equals the order value times that rate. Verified and allocated deposits release a proportional amount. Full settlement releases the balance. Currently payable is the released amount less payouts, tracked separately by currency.",
+              )}
+            </p>
+          </details>
           {user.role === "owner" && (
             <button
               className="btn"

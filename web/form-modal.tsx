@@ -9,7 +9,6 @@ export default function FormModal({
   en,
   form,
   products,
-  rates,
   orders,
   onClose,
   onError,
@@ -18,8 +17,13 @@ export default function FormModal({
   en: boolean;
   form: Form;
   products: Row[];
-  rates: Row[];
-  orders: { value: string; label: string }[];
+  orders: {
+    value: string;
+    label: string;
+    customer: string;
+    currency: string;
+    collectible: boolean;
+  }[];
   onClose: () => void;
   onError: (v: string) => void;
   onSuccess: () => void;
@@ -36,10 +40,13 @@ export default function FormModal({
   const [photo, setPhoto] = useState("");
   const [photoReading, setPhotoReading] = useState(false);
   const photoReader = useRef<FileReader | null>(null);
+  const editorHeading = useRef<HTMLHeadingElement>(null);
+  const initial = useRef({ values, items });
+  useEffect(() => {
+    if (form.quote) editorHeading.current?.focus();
+  }, [form]);
   useEffect(() => () => photoReader.current?.abort(), []);
-  const quoteFx = values.fxId
-    ? rates.find((r) => r.id === values.fxId)
-    : products[0]?.pricingFx;
+  const [quoteFx, setQuoteFx] = useState(form.savedFx || form.referenceFx);
   const canConvert =
     quoteFx &&
     !quoteFx.invalid &&
@@ -51,11 +58,128 @@ export default function FormModal({
         ? new Decimal(p.price).div(quoteFx.rate).toDecimalPlaces(2).toNumber()
         : null
       : p.price;
+  const applicableOrders = orders.filter(
+    (o) =>
+      o.customer === values.customer &&
+      o.currency === values.currency &&
+      o.collectible,
+  );
+  const subtotal = items.reduce(
+    (sum, item) => sum.plus(new Decimal(item.price || 0).times(item.qty || 0)),
+    new Decimal(0),
+  );
+  const total = subtotal
+    .plus(values.freight || 0)
+    .plus(values.fees || 0)
+    .minus(values.discount || 0);
+  const renderFields = (fields: Form["fields"]) => (
+    <div className="form-grid">
+      {fields.map((f) => (
+        <React.Fragment key={f.key}>
+          {f.section && (
+            <h3 className="full form-section-heading">{f.section}</h3>
+          )}
+          <label className={f.type === "textarea" ? "full" : ""}>
+            {f.label}
+            {f.required !== false ? " *" : ""}
+            {f.options ? (
+              <select
+                value={values[f.key]}
+                onChange={(e) => {
+                  if (
+                    form.quote &&
+                    f.key === "currency" &&
+                    values.currency !== e.target.value
+                  ) {
+                    const fx = quoteFx;
+                    if (!fx || !canConvert) {
+                      const hasAmounts = [
+                        ...items.map((i) => i.price),
+                        values.freight,
+                        values.fees,
+                        values.discount,
+                      ].some((v) => Number(v || 0) !== 0);
+                      if (!hasAmounts && e.target.value === "CNY") {
+                        setValues({ ...values, currency: "CNY" });
+                        setError("");
+                        return;
+                      }
+                      setError(
+                        en
+                          ? "An exchange rate is required to switch currencies."
+                          : "没有有效汇率，无法切换报价币种",
+                      );
+                      return;
+                    }
+                    const convert = (n: any) =>
+                      (e.target.value === "USD"
+                        ? new Decimal(n || 0).div(fx.rate)
+                        : new Decimal(n || 0).times(fx.rate)
+                      )
+                        .toDecimalPlaces(2)
+                        .toNumber();
+                    setItems(
+                      items.map((i) => ({
+                        ...i,
+                        price: convert(i.price),
+                      })),
+                    );
+                    setValues({
+                      ...values,
+                      currency: e.target.value,
+                      freight: convert(values.freight),
+                      fees: convert(values.fees),
+                      discount: convert(values.discount),
+                    });
+                    setError("");
+                  } else {
+                    if (
+                      form.allocations &&
+                      ["customer", "currency"].includes(f.key)
+                    )
+                      setAllocations([]);
+                    setValues({ ...values, [f.key]: e.target.value });
+                  }
+                }}
+                required={f.required !== false}
+              >
+                {f.options.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            ) : f.type === "textarea" ? (
+              <textarea
+                value={values[f.key]}
+                onChange={(e) =>
+                  setValues({ ...values, [f.key]: e.target.value })
+                }
+                required={f.required !== false}
+              />
+            ) : (
+              <input
+                type={f.type || "text"}
+                step={f.type === "number" ? "any" : undefined}
+                value={values[f.key]}
+                onChange={(e) =>
+                  setValues({ ...values, [f.key]: e.target.value })
+                }
+                required={f.required !== false}
+              />
+            )}
+          </label>
+        </React.Fragment>
+      ))}
+    </div>
+  );
   return (
-    <div className="modal-backdrop">
-      <section className="modal wide">
+    <div className={form.quote ? "quote-editor-page" : "modal-backdrop"}>
+      <section className={form.quote ? "card quote-editor" : "modal wide"}>
         <div className="modal-head">
-          <h2>{form.title}</h2>
+          <h2 ref={editorHeading} tabIndex={form.quote ? -1 : undefined}>
+            {form.title}
+          </h2>
           <button
             className="icon-btn"
             disabled={busy}
@@ -71,10 +195,21 @@ export default function FormModal({
             setBusy(true);
             setError("");
             try {
+              if (form.quote && values.currency === "USD" && !canConvert)
+                throw Error(
+                  en
+                    ? "No reference rate is available for a USD quotation."
+                    : "暂无有效参考汇率，无法保存美元报价。",
+                );
               await form.submit({
                 ...values,
                 ...(photo ? { photoContent: photo.split(",")[1] } : {}),
-                ...(form.quote ? { items } : {}),
+                ...(form.quote
+                  ? {
+                      items,
+                      fxId: values.currency === "USD" ? quoteFx?.id : undefined,
+                    }
+                  : {}),
                 ...(form.allocations ? { allocations } : {}),
               });
               onSuccess();
@@ -156,101 +291,60 @@ export default function FormModal({
                 </div>
               </div>
             )}
-            <div className="form-grid">
-              {form.fields.map((f) => (
-                <React.Fragment key={f.key}>
-                  {f.section && (
-                    <h3 className="full form-section-heading">{f.section}</h3>
-                  )}
-                  <label className={f.type === "textarea" ? "full" : ""}>
-                    {f.label}
-                    {f.required !== false ? " *" : ""}
-                    {f.options ? (
-                      <select
-                        value={values[f.key]}
-                        onChange={(e) => {
-                          if (
-                            form.quote &&
-                            f.key === "currency" &&
-                            values.currency !== e.target.value
-                          ) {
-                            const fx = values.fxId
-                              ? rates.find((r) => r.id === values.fxId)
-                              : products[0]?.pricingFx;
-                            if (
-                              !fx ||
-                              fx.invalid ||
-                              !Number.isFinite(Number(fx.rate)) ||
-                              Number(fx.rate) <= 0
-                            ) {
-                              setError(
-                                "没有有效汇率，无法切换报价币种 / No valid exchange rate",
-                              );
-                              return;
-                            }
-                            const convert = (n: any) =>
-                              (e.target.value === "USD"
-                                ? new Decimal(n || 0).div(fx.rate)
-                                : new Decimal(n || 0).times(fx.rate)
-                              )
-                                .toDecimalPlaces(2)
-                                .toNumber();
-                            setItems(
-                              items.map((i) => ({
-                                ...i,
-                                price: convert(i.price),
-                              })),
-                            );
-                            setValues({
-                              ...values,
-                              currency: e.target.value,
-                              fxId: fx.id,
-                              freight: convert(values.freight),
-                              fees: convert(values.fees),
-                              discount: convert(values.discount),
-                            });
-                            setError("");
-                          } else
-                            setValues({ ...values, [f.key]: e.target.value });
-                        }}
-                        required={f.required !== false}
-                      >
-                        {f.options.map((o) => (
-                          <option key={o.value} value={o.value}>
-                            {o.label}
-                          </option>
-                        ))}
-                      </select>
-                    ) : f.type === "textarea" ? (
-                      <textarea
-                        value={values[f.key]}
-                        onChange={(e) =>
-                          setValues({ ...values, [f.key]: e.target.value })
-                        }
-                        required={f.required !== false}
-                      />
-                    ) : (
-                      <input
-                        type={f.type || "text"}
-                        step={f.type === "number" ? "any" : undefined}
-                        value={values[f.key]}
-                        onChange={(e) =>
-                          setValues({ ...values, [f.key]: e.target.value })
-                        }
-                        required={f.required !== false}
-                      />
-                    )}
-                  </label>
-                </React.Fragment>
-              ))}
-            </div>
+            {form.quote && (
+              <>
+                <nav
+                  className="quote-sections"
+                  aria-label={en ? "Editor sections" : "报价编辑分区"}
+                >
+                  {[
+                    ["quote-account", en ? "Customer" : "客户与币种"],
+                    ["quote-items", en ? "Items" : "商品明细"],
+                    ["quote-terms", en ? "Terms" : "交易条款"],
+                  ].map(([id, label]) => (
+                    <button
+                      key={id}
+                      type="button"
+                      className="link"
+                      onClick={() =>
+                        document
+                          .getElementById(id)
+                          ?.scrollIntoView({ block: "start" })
+                      }
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </nav>
+                <h3 id="quote-account">
+                  {en ? "Customer & currency" : "客户与币种"}
+                </h3>
+                {form.sourceLabel && (
+                  <p>
+                    {en ? "Source request" : "来源需求"} · {form.sourceLabel}
+                  </p>
+                )}
+              </>
+            )}
+            {renderFields(
+              form.quote
+                ? form.fields.filter((f) =>
+                    ["customer", "currency"].includes(f.key),
+                  )
+                : form.fields,
+            )}
             {form.allocations && (
               <div className="quote-lines">
-                <h3>按订单分配收款（同一客户、相同币种）</h3>
+                <h3>{en ? "Proposed allocations" : "拟分配至订单"}</h3>
+                <p className="muted">
+                  {en
+                    ? "Select outstanding orders for this customer and currency. Allocations count as paid once the receipt is verified."
+                    : "仅显示该客户同币种的未结订单。管理员核实到账后，分配金额才计入订单已收。"}
+                </p>
                 {allocations.map((a, i) => (
                   <div className="quote-line" key={i}>
                     <select
-                      aria-label="核销订单"
+                      aria-label={en ? "Order to allocate" : "核销订单"}
                       value={a.order}
                       onChange={(e) =>
                         setAllocations(
@@ -260,14 +354,22 @@ export default function FormModal({
                         )
                       }
                     >
-                      {orders.map((o) => (
-                        <option key={o.value} value={o.value}>
-                          {o.label}
-                        </option>
-                      ))}
+                      {applicableOrders
+                        .filter(
+                          (o) =>
+                            o.value === a.order ||
+                            !allocations.some(
+                              (other) => other.order === o.value,
+                            ),
+                        )
+                        .map((o) => (
+                          <option key={o.value} value={o.value}>
+                            {o.label}
+                          </option>
+                        ))}
                     </select>
                     <label>
-                      分配金额
+                      {en ? "Allocation amount" : "分配金额"}
                       <input
                         type="number"
                         min="0.01"
@@ -305,7 +407,7 @@ export default function FormModal({
                   className="btn"
                   type="button"
                   onClick={() => {
-                    const o = orders.find(
+                    const o = applicableOrders.find(
                       (o) => !allocations.some((a) => a.order === o.value),
                     );
                     if (o)
@@ -315,18 +417,23 @@ export default function FormModal({
                       ]);
                   }}
                 >
-                  增加订单分配
+                  {en ? "Add allocation" : "增加订单分配"}
                 </button>
                 <p className="section-gap muted">
-                  已分配{" "}
+                  {en ? "Proposed" : "拟分配"} {values.currency}{" "}
                   {allocations.reduce((sum, a) => sum + a.amount, 0).toFixed(2)}
-                  ；分配总额不能超过本笔收款。
+                  {en ? ", remaining " : "，剩余 "}
+                  {money(
+                    Number(values.amount || 0) -
+                      allocations.reduce((sum, a) => sum + a.amount, 0),
+                    values.currency,
+                  )}
                 </p>
               </div>
             )}
             {form.quote && (
               <div className="quote-lines">
-                <h3>报价商品 / Quotation lines</h3>
+                <h3 id="quote-items">{en ? "Quotation items" : "商品明细"}</h3>
                 <p className="muted">
                   {canConvert
                     ? "1 USD = " +
@@ -334,9 +441,38 @@ export default function FormModal({
                       " CNY · " +
                       quoteFx.date +
                       " · " +
-                      quoteFx.source
-                    : "无可用汇率 / No valid exchange rate"}
+                      quoteFx.source +
+                      (quoteFx.simulated
+                        ? en
+                          ? " · Simulated"
+                          : " · 模拟汇率"
+                        : "") +
+                      (quoteFx.stale
+                        ? en
+                          ? " · Older than 7 days"
+                          : " · 数据已超过7天"
+                        : "") +
+                      (quoteFx.updateFailed
+                        ? en
+                          ? " · Update failed"
+                          : " · 最近查询失败"
+                        : "")
+                    : en
+                      ? "No valid exchange rate"
+                      : "无可用汇率"}
                 </p>
+                {form.referenceFx?.id &&
+                  quoteFx?.id !== form.referenceFx.id && (
+                    <button
+                      className="btn"
+                      type="button"
+                      onClick={() => setQuoteFx(form.referenceFx)}
+                    >
+                      {en
+                        ? "Use current reference rate and keep unit prices"
+                        : "采用最近参考汇率并保留单价"}
+                    </button>
+                  )}
                 <button
                   type="button"
                   className="btn"
@@ -350,41 +486,20 @@ export default function FormModal({
                     )
                   }
                 >
-                  按所选汇率采用当前产品参考价 / Apply reference prices
+                  {en
+                    ? "Apply current reference prices"
+                    : "按本单汇率采用产品参考价"}
                 </button>
                 <p className="muted">
-                  已录入单价不会因后台汇率更新自动变化；采用参考价会替换本草稿商品单价。
-                </p>
-                <p className="notice-box">
-                  合计 / Total:{" "}
-                  {money(
-                    items.reduce(
-                      (s, i) => s + Number(i.qty) * Number(i.price),
-                      0,
-                    ) +
-                      Number(values.freight || 0) +
-                      Number(values.fees || 0) -
-                      Number(values.discount || 0),
-                    values.currency || "CNY",
-                  )}{" "}
-                  · 预付款 / Deposit:{" "}
-                  {money(
-                    ((items.reduce(
-                      (s, i) => s + Number(i.qty) * Number(i.price),
-                      0,
-                    ) +
-                      Number(values.freight || 0) +
-                      Number(values.fees || 0) -
-                      Number(values.discount || 0)) *
-                      Number(values.depositPct || 0)) /
-                      100,
-                    values.currency || "CNY",
-                  )}
+                  {en
+                    ? "Applying reference prices replaces the draft unit prices. FX updates alone do not change them."
+                    : "已录入单价不会因后台汇率更新自动变化；采用参考价会替换本草稿商品单价。"}
                 </p>
                 {items.map((i, index) => (
                   <div className="quote-line" key={index}>
                     <select
-                      aria-label="商品"
+                      aria-label={en ? "Product" : "商品"}
+                      required
                       value={i.product}
                       onChange={(e) => {
                         const p = products.find(
@@ -403,16 +518,26 @@ export default function FormModal({
                         );
                       }}
                     >
-                      {products.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.sku} · {p.name}
-                        </option>
-                      ))}
+                      <option value="" disabled>
+                        {en ? "Choose a product" : "选择商品"}
+                      </option>
+                      {products
+                        .filter(
+                          (p) =>
+                            p.id === i.product ||
+                            !items.some((other) => other.product === p.id),
+                        )
+                        .map((p) => (
+                          <option key={p.id} value={p.id}>
+                            {p.sku} · {en ? p.en || p.name : p.name}
+                          </option>
+                        ))}
                     </select>
                     <label>
-                      数量
+                      {en ? "Quantity" : "数量"}
                       <input
-                        aria-label="数量"
+                        aria-label={en ? "Quantity" : "数量"}
+                        required
                         type="number"
                         min="1"
                         step="1"
@@ -429,9 +554,10 @@ export default function FormModal({
                       />
                     </label>
                     <label>
-                      单价
+                      {en ? "Unit price" : "单价"}
                       <input
-                        aria-label="单价"
+                        aria-label={en ? "Unit price" : "单价"}
+                        required
                         type="number"
                         min="0"
                         step="0.01"
@@ -447,6 +573,13 @@ export default function FormModal({
                         }
                       />
                     </label>
+                    <small>
+                      {products.find((p) => p.id === i.product)?.unit || ""} ·{" "}
+                      {money(
+                        Number(i.qty || 0) * Number(i.price || 0),
+                        values.currency,
+                      )}
+                    </small>
                     <button
                       type="button"
                       className="icon-btn"
@@ -468,24 +601,36 @@ export default function FormModal({
                   type="button"
                   className="btn"
                   onClick={() => {
-                    const p = products.find(
-                      (p) => !items.some((i) => i.product === p.id),
-                    );
-                    if (p)
-                      setItems([
-                        ...items,
-                        {
-                          product: p.id,
-                          qty: p.moq,
-                          price: referenceUnit(p),
-                        },
-                      ]);
+                    setItems([...items, { product: "", qty: "", price: "" }]);
                   }}
                 >
                   <Plus size={15} />
-                  增加商品
+                  {en ? "Add product" : "增加商品"}
                 </button>
               </div>
+            )}
+            {form.quote && (
+              <section id="quote-terms">
+                <h3>{en ? "Trade terms" : "交易条款"}</h3>
+                {renderFields(
+                  form.fields.filter(
+                    (f) =>
+                      !["customer", "currency", "taxNotes", "note"].includes(
+                        f.key,
+                      ),
+                  ),
+                )}
+                <details>
+                  <summary>
+                    {en ? "Taxes and customer notes" : "税费与对客说明"}
+                  </summary>
+                  {renderFields(
+                    form.fields.filter((f) =>
+                      ["taxNotes", "note"].includes(f.key),
+                    ),
+                  )}
+                </details>
+              </section>
             )}
             {error && (
               <div role="alert" className="alert error section-gap">
@@ -494,16 +639,71 @@ export default function FormModal({
             )}
           </div>
           <div className="modal-actions">
+            {form.quote && (
+              <div className="quote-live-total" aria-live="polite">
+                <small>
+                  {en ? "Subtotal" : "小计"}{" "}
+                  {money(subtotal.toNumber(), values.currency)} ·{" "}
+                  {en ? "Fees" : "费用"}{" "}
+                  {money(
+                    Number(values.freight || 0) + Number(values.fees || 0),
+                    values.currency,
+                  )}{" "}
+                  · {en ? "Discount" : "折扣"}{" "}
+                  {money(values.discount, values.currency)}
+                </small>
+                <strong>
+                  {en ? "Total" : "合计"} {values.currency}{" "}
+                  {money(total.toNumber(), values.currency)} ·{" "}
+                  {en ? "Deposit" : "预付款"}{" "}
+                  {money(
+                    total
+                      .times(values.depositPct || 0)
+                      .div(100)
+                      .toNumber(),
+                    values.currency,
+                  )}
+                </strong>
+                <small>
+                  {form.savedDraft &&
+                  values === initial.current.values &&
+                  items === initial.current.items &&
+                  quoteFx?.id === (form.savedFx || form.referenceFx)?.id
+                    ? (en ? "Saved draft" : "已保存草稿") +
+                      " · " +
+                      form.savedDraft
+                    : en
+                      ? "Draft edits pending save"
+                      : "待保存草稿"}
+                </small>
+              </div>
+            )}
             <button
               type="button"
               className="btn"
               disabled={busy}
               onClick={onClose}
             >
-              取消 / Cancel
+              {form.quote || form.allocations
+                ? en
+                  ? "Cancel"
+                  : "取消"
+                : "取消 / Cancel"}
             </button>
             <button className="btn primary" disabled={busy || photoReading}>
-              {busy ? "保存中…" : "确认保存 / Save"}
+              {busy
+                ? en
+                  ? "Saving…"
+                  : "保存中…"
+                : form.quote
+                  ? en
+                    ? "Save draft"
+                    : "保存草稿"
+                  : form.allocations
+                    ? en
+                      ? "Submit payment lead"
+                      : "提交回款线索"
+                    : "确认保存 / Save"}
             </button>
           </div>
         </form>

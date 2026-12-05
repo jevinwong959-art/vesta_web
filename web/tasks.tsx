@@ -75,12 +75,17 @@ export function TaskPanel({
   user,
   run,
   onNew,
-}: Props & { onNew: () => void }) {
+  target = "",
+}: Props & { onNew: () => void; target?: string }) {
   const T = useTradeLanguage(),
     statuses = taskStatuses(T);
   const [filter, setFilter] = useState("all"),
-    [query, setQuery] = useState(""),
-    [editing, setEditing] = useState("");
+    [query, setQuery] = useState(target),
+    [editing, setEditing] = useState(target);
+  useEffect(() => {
+    setQuery(target);
+    setEditing(target);
+  }, [target]);
   const name = (id: string) =>
     data.tradeStaff?.find((s) => s.id === id)?.name || id;
   const customer = (id: string) =>

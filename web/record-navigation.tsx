@@ -20,7 +20,7 @@ export function RecordNavigation({
     if (index >= 0 && id) onSelect(id);
   };
   useEffect(() => {
-    const modal = root.current?.closest<HTMLElement>(".modal");
+    const modal = root.current?.closest<HTMLElement>(".modal,.customer-record");
     const body = modal?.querySelector(".modal-body");
     if (body) body.scrollTop = 0;
     if (
@@ -31,7 +31,9 @@ export function RecordNavigation({
   }, [current]);
   useEffect(() => {
     const key = (event: KeyboardEvent) => {
-      const modal = root.current?.closest<HTMLElement>(".modal");
+      const modal = root.current?.closest<HTMLElement>(
+        ".modal,.customer-record",
+      );
       if (
         !modal ||
         modal.closest("[inert]") ||

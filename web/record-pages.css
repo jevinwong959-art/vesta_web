@@ -1,0 +1,107 @@
+.customer-record,
+.quote-editor {
+  min-width: 0;
+}
+.record-title,
+.record-body {
+  padding: clamp(16px, 2vw, 28px);
+}
+.record-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-bottom: 1px solid var(--border, #dbe1e8);
+}
+.record-title h2 {
+  margin: 0.35em 0 0;
+}
+.record-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  margin-block: 16px;
+}
+.customer-preview.modal-backdrop {
+  justify-content: flex-end;
+  padding: 0;
+}
+.customer-preview .modal.narrow {
+  height: 100%;
+  max-height: none;
+  max-width: min(390px, 100%);
+  border-radius: 0;
+}
+.quote-workspace {
+  max-width: 1200px;
+  margin: 0 auto;
+}
+.quote-workspace ~ [hidden] {
+  display: none;
+}
+.quote-editor .modal-body {
+  overflow: visible;
+  max-height: none;
+}
+.quote-editor .quote-sections {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border, #dbe1e8);
+}
+.quote-editor .quote-sections button {
+  min-height: 38px;
+}
+.quote-editor :is(#quote-account, #quote-items, #quote-terms) {
+  scroll-margin-top: 80px;
+}
+.quote-editor #quote-terms details {
+  margin-top: 14px;
+}
+.quote-editor #quote-terms summary {
+  cursor: pointer;
+  padding: 10px 0;
+}
+.quote-editor .modal-actions {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: white;
+}
+.quote-live-total {
+  display: grid;
+  gap: 3px;
+  margin-inline-end: auto;
+}
+.quote-live-total small {
+  color: var(--muted, #526171);
+}
+.contract-upload {
+  margin-block: 12px;
+}
+.contract-upload > summary {
+  display: inline-flex;
+  cursor: pointer;
+}
+@media (max-width: 700px) {
+  .quote-editor .modal-actions {
+    flex-wrap: wrap;
+    padding: 10px;
+  }
+  .quote-live-total {
+    width: 100%;
+  }
+}
+.quote-editor.card {
+  overflow: visible;
+}
+.quote-editor .quote-lines {
+  padding-block: 12px;
+}
+.quote-editor .quote-lines > .muted {
+  margin-block: 7px;
+}
+.quote-editor .modal-actions {
+  border-radius: 0 0 12px 12px;
+}

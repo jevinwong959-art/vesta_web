@@ -12,6 +12,10 @@ export type Form = {
   fields: Field[];
   submit: (v: any) => Promise<any>;
   quote?: boolean;
+  sourceLabel?: string;
+  savedDraft?: string;
+  referenceFx?: { id: string; [key: string]: any };
+  savedFx?: { id: string; [key: string]: any };
   items?: any[];
   allocations?: { order: string; amount: number }[];
   productPhoto?: { src?: string };

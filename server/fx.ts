@@ -4,26 +4,72 @@ import { chinaDay, queryReferenceRate } from "./fx-provider";
 export { chinaDay } from "./fx-provider";
 export const stale = (r: RecordData, now = new Date()) =>
   Math.floor((Date.parse(chinaDay(now)) - Date.parse(r.date)) / 86400000) > 7;
-export async function latestRate(db: Store) {
-  const rates = (await db.all("rates")).filter(
-    (r) =>
-      !r.invalid &&
-      Number.isFinite(Number(r.rate)) &&
-      Number(r.rate) > 0 &&
-      r.date <= chinaDay(),
+const demoRatesAllowed = () =>
+  process.env.VESTA_MODE !== "operations" &&
+  process.env.NODE_ENV !== "production";
+
+function validRate(r: RecordData) {
+  const timestamp = Date.parse(r.date);
+  return (
+    !r.invalid &&
+    Number.isFinite(timestamp) &&
+    new Date(timestamp).toISOString().slice(0, 10) === r.date &&
+    r.date <= chinaDay() &&
+    Number.isFinite(Number(r.rate)) &&
+    Number(r.rate) > 0
   );
-  const automatic = rates
-    .filter(
-      (x) => !x.manual && !x.simulated && !x.invalid && x.date <= chinaDay(),
-    )
-    .sort(
-      (a, b) =>
-        String(b.date).localeCompare(String(a.date)) ||
-        String(b.fetchedAt || b.date).localeCompare(
-          String(a.fetchedAt || a.date),
-        ),
-    );
-  return automatic[0] || rates.filter((x) => x.simulated).at(-1);
+}
+export const isQueriedRate = (r: RecordData) =>
+  !r.manual &&
+  !r.simulated &&
+  r.base === "USD" &&
+  r.quote === "CNY" &&
+  Number.isFinite(Date.parse(r.fetchedAt)) &&
+  validRate(r);
+
+export const isDemoRate = (r: RecordData) =>
+  demoRatesAllowed() &&
+  r.simulated &&
+  !r.manual &&
+  (!r.base || r.base === "USD") &&
+  (!r.quote || r.quote === "CNY") &&
+  validRate(r);
+
+const byQueryTime = (a: RecordData, b: RecordData) =>
+  String(b.fetchedAt || b.date).localeCompare(String(a.fetchedAt || a.date)) ||
+  String(b.date).localeCompare(String(a.date)) ||
+  b.id.localeCompare(a.id);
+
+export async function latestRate(db: Store, status?: RecordData | null) {
+  const lastCheck =
+    status === undefined ? await db.get("settings", "fx-status") : status;
+  // Repeated successful queries may reuse an existing immutable rate version.
+  if (lastCheck?.rateId) {
+    const rate = await db.get("rates", lastCheck.rateId);
+    if (rate && isQueriedRate(rate)) return rate;
+  }
+  const versions = (await db.all("rates")).sort(byQueryTime);
+  return versions.find(isQueriedRate) || versions.find(isDemoRate);
+}
+
+export async function referenceRate(db: Store) {
+  const status = await db.get("settings", "fx-status");
+  const version = await latestRate(db, status || null);
+  return {
+    id: version?.id ?? null,
+    base: "USD",
+    quote: "CNY",
+    rate: version?.rate ?? null,
+    date: version?.date ?? null,
+    source: version?.source ?? null,
+    fetchedAt:
+      (version && version.id === status?.rateId && status.successAt) ||
+      version?.fetchedAt ||
+      null,
+    simulated: Boolean(version?.simulated),
+    stale: Boolean(version && stale(version)),
+    updateFailed: Boolean(status?.error),
+  };
 }
 let refreshing: Promise<RecordData> | undefined;
 export function refreshRates(actor: string): Promise<RecordData> {
@@ -63,9 +109,11 @@ async function fetchRate(actor: string) {
           simulated: false,
           requestedDate: raw.requestedDate,
         }));
+      const checkedAt = new Date().toISOString();
       await db.put("settings", {
         id: "fx-status",
-        checkedAt: new Date().toISOString(),
+        checkedAt,
+        successAt: checkedAt,
         successDay: chinaDay(),
         successSlot: scheduleSlot(),
         error: null,

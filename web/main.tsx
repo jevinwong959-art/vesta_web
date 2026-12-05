@@ -1,9 +1,13 @@
+import Decimal from "decimal.js";
+import { WorkspaceNavigation } from "./workspace-navigation";
+
+import { useRequestDraft } from "./request-draft";
+import { workItems } from "./work-items";
 import FormModal from "./form-loader";
 import { Login } from "./login";
 import type { Form, Field } from "./form-types";
 import {
-  PricingNote,
-  displayCurrency,
+  TodayRate,
   productPrice,
   productUnit,
   quantitySummary,
@@ -47,16 +51,19 @@ import { ModalAccess } from "./modal-access";
 import { useMobileNavigation } from "./mobile-navigation";
 import { RecordsTable, EmptyState, RecordsLanguage } from "./records-table";
 import { RecordNavigation } from "./record-navigation";
-import { businessDay, businessNow, setReferenceDate } from "./clock";
+import {
+  businessDay,
+  businessNow,
+  displayTime,
+  setReferenceDate,
+} from "./clock";
 import {
   BusinessDetail,
   QuoteDocument,
   RequestDialog,
-  type RequestDraft,
   Dialog,
   Table as ParityTable,
   KV,
-  DataCenter,
   duePayment,
 } from "./parity";
 import {
@@ -120,8 +127,7 @@ const pageDescriptions: Record<string, string> = {
   dashboard: "订单、交付、回款与待办，掌握当前业务进展。",
   customers: "一客一档，把每次沟通、历史订单和维护计划沉淀在一起。",
   products: "共享产品资料、销售价与交期；成本仅对管理角色开放。",
-  inquiries:
-    "产品页发起的询价统一汇总于此。客户自行提交，内部人员可代客户登记，受理后创建报价。",
+  inquiries: "受理采购需求，按申请中的客户和商品创建报价。",
   quotes: "草稿 → 提交审批 → 版本冻结 → 对客发布。正式报价始终有据可查。",
   orders: "从预付款到生产、分批发货与签收，履约和资金状态独立记录。",
   receipts: "到账线索、管理核实与订单核销分开记录，按原币追踪每一笔收款。",
@@ -129,10 +135,25 @@ const pageDescriptions: Record<string, string> = {
     "库存 = 期初 + 入库 − 出库；经理登记生产、出库与调整申请，管理审批调整。",
   contracts: "以订单归档合同与版本，授权查看和下载。",
   notifications: "客户维护、报价审批、订单交付与尾款提醒；已读不等于完成跟进。",
-  rates: "每日参考汇率自动查询，保留来源、数据日期和版本；历史单据保持锁定。",
   mails: "查看提醒、账号邮件、投递结果与重试状态。",
   audits: "追溯每次业务操作的时间、操作者和关联对象。",
   settings: "管理、经理、销售、客户四类角色，各司其职，独立审批。",
+};
+const englishDescriptions: Record<string, string> = {
+  dashboard:
+    "Review your next actions, then track orders, deliveries and payments.",
+  customers: "Review account contacts, follow-ups and order history.",
+  products: "Review specifications, selling prices and lead times.",
+  inquiries: "Review purchase requests and prepare linked quotations.",
+  quotes: "Prepare, submit and publish versioned quotations.",
+  orders: "Track delivery progress and payment status for each order.",
+  receipts:
+    "Verify payment leads and reconcile allocations in the original currency.",
+  inventory: "Review stock on hand, reservations, adjustments and movements.",
+  contracts: "Find contract versions and signatures by order.",
+  settings: "Review account roles, responsibilities and data access.",
+  mails: "Check delivery status and investigate failed notifications.",
+  audits: "Trace business actions by date, actor and record.",
 };
 const roles: Record<string, string> = {
   owner: "管理",
@@ -144,7 +165,7 @@ const portalTitles: Record<string, [string, string]> = {
   dashboard: ["客户中心", "Customer centre"],
   products: ["产品目录", "Products"],
   inquiries: ["我的询价", "My requests"],
-  quotes: ["我的报价", "My quotations"],
+  quotes: ["询价与报价", "Requests & quotations"],
   orders: ["我的订单", "My orders"],
   contracts: ["我的合同", "My contracts"],
   notifications: ["消息中心", "Notifications"],
@@ -153,9 +174,28 @@ const portalTitles: Record<string, [string, string]> = {
 import { TradeLanguage, errorText, type TradeError } from "./trade-language";
 import { Pricing, Identifiers } from "./trade-forms";
 import { Finance } from "./trade-finance";
-import { Grants } from "./member-access";
+const AuditLog = React.lazy(async () => ({
+  default: (await import("./system-pages")).AuditLog,
+}));
+const MailLog = React.lazy(async () => ({
+  default: (await import("./system-pages")).MailLog,
+}));
+const DataOperations = React.lazy(async () => ({
+  default: (await import("./system-pages")).DataOperations,
+}));
+const GlobalSearch = React.lazy(async () => ({
+  default: (await import("./system-pages")).GlobalSearch,
+}));
+const Grants = React.lazy(async () => ({
+  default: (await import("./member-access")).Grants,
+}));
 import { NewTask, QuickEntry, TaskPanel } from "./tasks";
-import { Commissions } from "./commissions";
+const Inventory = React.lazy(async () => ({
+  default: (await import("./inventory")).Inventory,
+}));
+const Commissions = React.lazy(async () => ({
+  default: (await import("./commissions")).Commissions,
+}));
 import {
   ProductCatalogue,
   ProductInfo,
@@ -165,24 +205,24 @@ import {
 } from "./product-catalogue";
 const navigation = [
   ["dashboard", "经营总览", "Overview", LayoutDashboard],
-  ["customers", "客户与跟进", "Customers", Users],
+  ["customers", "客户管理", "Customers", Users],
   ["products", "产品与价格", "Products", Package],
-  ["inquiries", "询价申请", "Requests", Mail],
-  ["quotes", "报价与审批", "Quotations", FileText],
+  ["quotes", "询价与报价", "Requests & quotations", FileText],
   ["orders", "订单履约", "Orders", Truck],
-  ["receipts", "回款管理", "Payments", Wallet],
+  ["receipts", "客户回款", "Payments", Wallet],
   ["commissions", "销售提成", "Sales commissions", Percent],
   ["finance", "供应商应付", "Supplier payables", ReceiptText],
   ["freight", "海运费", "Ocean freight", Ship],
   ["inventory", "库存台账", "Inventory", Layers],
   ["contracts", "合同档案", "Contracts", FileText],
-  ["notifications", "待办与提醒", "Notifications", Bell],
-  ["rates", "参考汇率", "Exchange rates", Globe],
-  ["mails", "邮件记录", "Mail delivery", Mail],
+  ["notifications", "我的待办", "My tasks", Bell],
+  ["mails", "系统通知日志", "Notification log", Mail],
   ["audits", "操作审计", "Audit trail", Activity],
-  ["data", "数据中心", "Data centre", Search],
+  ["data", "数据导入导出", "Data import & export", Download],
+  ["search", "全局搜索", "Global search", Search],
+  ["rules", "提醒规则", "Reminder rules", Bell],
   ["profile", "公司资料", "Company profile", Users],
-  ["settings", "权限与设置", "Settings", Settings],
+  ["settings", "账号与权限", "Accounts & access", Settings],
 ] as const;
 function App() {
   const [generation, renew] = useState(0);
@@ -209,22 +249,62 @@ function Session({ end }: { end: () => void }) {
     [detailIds, setDetailIds] = useState<string[]>([]),
     [mobile, setMobile] = useState(false),
     [requestOpen, setRequestOpen] = useState(false),
-    [requestDraft, setRequestDraft] = useState<RequestDraft | null>(null),
-    [basket, setBasket] = useState<any[]>([]),
+    [portalQuoteTab, setPortalQuoteTab] = useState("quotes"),
+    [selectedCurrency, setSelectedCurrency] = useState<string | null>(null),
     [basketUndo, setBasketUndo] = useState<any[] | null>(null),
     [aux, setAux] = useState<{ kind: string; row: Row } | null>(null),
     [printQuote, setPrintQuote] = useState<Row | null>(null),
     [paymentTab, setPaymentTab] = useState("receivables"),
+    [receivableView, setReceivableView] = useState("all"),
+    [receiptView, setReceiptView] = useState("all"),
     [paymentCurrency, setPaymentCurrency] = useState("CNY"),
     [taskTab, setTaskTab] = useState("assigned"),
+    [taskTarget, setTaskTarget] = useState(""),
+    [adjustmentTarget, setAdjustmentTarget] = useState(false),
     [entry, setEntry] = useState<{
       mode: "task" | "quick";
       customer?: string;
       order?: Row;
     } | null>(null),
-    [settingsTab, setSettingsTab] = useState("permissions"),
     [reference, setReference] = useState<string | null>(null);
+  const {
+    items: basket,
+    setItems: setBasket,
+    draft: requestDraft,
+    setDraft: setRequestDraft,
+    saved: requestSaved,
+  } = useRequestDraft(user ?? undefined);
+  const portalRequests =
+    user?.role === "customer" &&
+    page === "quotes" &&
+    portalQuoteTab === "requests";
+  const staffSalesDocuments =
+    user?.role !== "customer" && (page === "inquiries" || page === "quotes");
+  const navigationPage = staffSalesDocuments ? "quotes" : page;
+  const lastStaffDocumentTab = useRef<"inquiries" | "quotes">("inquiries");
+  const toolbarKind =
+    page === "inventory" ? "products" : portalRequests ? "inquiries" : page;
+  const catalogueCurrency =
+    selectedCurrency ||
+    (user?.role === "customer" ? data.customers?.[0]?.currency : null) ||
+    "CNY";
   const [catalogueOpen, setCatalogueOpen] = useState(false);
+  const searchTrigger = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!user || user.role === "customer" || catalogueOpen) return;
+    const shortcut = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.key.toLowerCase() === "k" &&
+        !document.querySelector('[aria-modal="true"]')
+      ) {
+        event.preventDefault();
+        searchTrigger.current?.click();
+      }
+    };
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [user, catalogueOpen]);
   const catalogueTrigger = useRef<HTMLButtonElement>(null);
   const activeSession = useRef(user?.csrf);
   const loadVersion = useRef(0);
@@ -248,9 +328,8 @@ function Session({ end }: { end: () => void }) {
   useEffect(() => {
     setRequestOpen(false);
     setEntry(null);
-    setRequestDraft(null);
-    setBasket([]);
     setBasketUndo(null);
+    setSelectedCurrency(null);
   }, [user?.id]);
   async function api(path: string, body?: any) {
     const r = await fetch("/api/v1/" + path, {
@@ -282,6 +361,7 @@ function Session({ end }: { end: () => void }) {
     return payload;
   }
   const [connected, setConnected] = useState(false);
+  const [serviceUnavailable, setServiceUnavailable] = useState(false);
   const [operating, setOperating] = useState(false);
   const [lastSync, setLastSync] = useState("");
   const healthRequest = useRef(0);
@@ -289,11 +369,37 @@ function Session({ end }: { end: () => void }) {
     const request = ++healthRequest.current;
     try {
       const status = await api("health");
-      if (request === healthRequest.current) setConnected(true);
+      if (request === healthRequest.current) {
+        setConnected(true);
+        setServiceUnavailable(false);
+      }
       return status;
     } catch (error) {
-      if (request === healthRequest.current) setConnected(false);
+      if (request === healthRequest.current) {
+        setConnected(false);
+        setServiceUnavailable(true);
+      }
       throw error;
+    }
+  }
+  const marketRequest = useRef(0);
+  async function refreshReferenceRate() {
+    if (!user) return;
+    const request = ++marketRequest.current;
+    const current = () =>
+      request === marketRequest.current && user.csrf === activeSession.current;
+    try {
+      const rate = await api("reference-rate");
+      if (current())
+        setData((previous) => ({ ...previous, referenceRate: [rate] }));
+    } catch {
+      if (current())
+        setData((previous) => ({
+          ...previous,
+          referenceRate: [
+            { ...previous.referenceRate?.[0], updateFailed: true },
+          ],
+        }));
     }
   }
   async function load() {
@@ -328,7 +434,7 @@ function Session({ end }: { end: () => void }) {
             "shipments",
             "contracts",
             "follows",
-            "rates",
+            "tasks",
             "ledger",
             "adjustments",
             "notifications",
@@ -349,13 +455,21 @@ function Session({ end }: { end: () => void }) {
             api("customer-directory").then((v) => ["customerDirectory", v]),
           );
       }
-      const next = Object.fromEntries(await Promise.all(requests));
+      const [loaded] = await Promise.all([
+        Promise.all(requests),
+        refreshReferenceRate(),
+      ]);
+      const next = Object.fromEntries(loaded);
 
       if (current()) {
         setOperating(health.mode === "operations");
         setReferenceDate(health.referenceDate);
         setReference(health.referenceDate);
-        setData(next);
+        setData((previous) => ({
+          ...next,
+          referenceRate: previous.referenceRate || [],
+        }));
+        if (portal) setError("");
         setDetail((previous) => {
           if (!previous?.id) return previous;
           const kind =
@@ -363,9 +477,15 @@ function Session({ end }: { end: () => void }) {
             (String(previous.id).startsWith("QT-") ? "quotes" : "");
           if (kind !== "quotes" && kind !== "orders") return previous;
           const updated = next[kind]?.find((r: Row) => r.id === previous.id);
-          return updated ? { ...updated, detailKind: kind } : null;
+          return updated
+            ? {
+                ...updated,
+                detailKind: kind,
+                returnToOrder: previous.returnToOrder,
+              }
+            : null;
         });
-        setLastSync(new Date().toLocaleString());
+        setLastSync(displayTime(new Date(), en));
       }
     } catch (error) {
       if (current()) throw error;
@@ -398,9 +518,21 @@ function Session({ end }: { end: () => void }) {
     }
   }, [user]);
   useEffect(() => {
+    if (user && user.role !== "customer") {
+      const routeCustomer = () => {
+        if (/^#customers?$|^#customer\//.test(location.hash))
+          setPage("customers");
+      };
+      routeCustomer();
+      window.addEventListener("hashchange", routeCustomer);
+      return () => window.removeEventListener("hashchange", routeCustomer);
+    }
+  }, [user]);
+  useEffect(() => {
     if (!user || catalogueOpen) return;
     let active = true;
     const refreshProducts = async () => {
+      void refreshReferenceRate();
       try {
         await checkHealth();
         if (!active) return;
@@ -414,7 +546,6 @@ function Session({ end }: { end: () => void }) {
         /* Existing values remain visible; explicit refresh reports network failures. */
       }
     };
-    void refreshProducts();
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") void refreshProducts();
     }, 60000);
@@ -431,12 +562,17 @@ function Session({ end }: { end: () => void }) {
     return () => clearTimeout(timer);
   }, [notice]);
   const section =
-    ["settings", "notifications", "finance", "freight", "commissions"].includes(
-      page,
-    ) && !portal
+    [
+      "settings",
+      "notifications",
+      "customers",
+      "finance",
+      "freight",
+      "commissions",
+    ].includes(page) && !portal
       ? page === "freight"
         ? "finance"
-        : page === "notifications"
+        : ["notifications", "customers"].includes(page)
           ? "tasks"
           : page
       : "";
@@ -491,8 +627,9 @@ function Session({ end }: { end: () => void }) {
           "Discard unapplied pricing changes and close?",
         ),
       )
-    )
-      setDetail(null);
+    ) {
+      setDetail(detail?.returnToOrder || null);
+    }
   }
   const runInline = (name: string, payload: any) => run(name, payload, true);
   const [entryStaff, setEntryStaff] = useState<Row[] | null>(null);
@@ -550,6 +687,9 @@ function Session({ end }: { end: () => void }) {
   const orderOptions = rows("orders").map((o) => ({
     value: o.id,
     label: `${o.id} · ${customer(o.customer)}`,
+    customer: o.customer,
+    currency: o.currency,
+    collectible: o.status === "confirmed" && o.total > o.paid,
   }));
   function openForm(
     title: string,
@@ -685,7 +825,12 @@ function Session({ end }: { end: () => void }) {
         },
         { key: "name", label: T("中文名称", "Chinese name"), value: p?.name },
         { key: "en", label: "English name", value: p?.en },
-        { key: "spec", label: "规格", value: p?.spec || "", required: false },
+        {
+          key: "spec",
+          label: T("对外规格", "Public specifications"),
+          value: p?.spec || "",
+          required: false,
+        },
         {
           key: "specEn",
           label: "English specifications",
@@ -713,7 +858,34 @@ function Session({ end }: { end: () => void }) {
               },
             ]
           : []),
+        {
+          key: "internalNotes",
+          label: T("内部来源备注", "Internal source notes"),
+          value: p?.internalNotes || "",
+          required: false,
+        },
+        {
+          key: "termsConfirmed",
+          label: T("起订量与交期", "MOQ and lead time"),
+          value: p && p.termsConfirmed !== false ? "yes" : "no",
+          options: [
+            {
+              value: "yes",
+              label: T("已确认，可对客展示", "Confirmed for customers"),
+            },
+            {
+              value: "no",
+              label: T("待确认，对客显示询价确认", "Confirm on request"),
+            },
+          ],
+        },
         { key: "category", label: "分类 / Category", value: p?.category },
+        {
+          key: "categoryEn",
+          label: "English category",
+          value: p?.categoryEn || "",
+          required: false,
+        },
         {
           key: "listed",
           label: T("上架状态", "Catalogue visibility"),
@@ -759,21 +931,27 @@ function Session({ end }: { end: () => void }) {
           ...values,
           id: p?.id,
           listed: values.listed === "yes",
+          termsConfirmed: values.termsConfirmed === "yes",
           cost: values.cost === "" ? undefined : values.cost,
         }),
     });
   }
   function inquiry(p?: Row) {
     if (p && !basket.some((i) => i.product === p.id))
-      setBasket([...basket, { product: p.id, qty: p.moq }]);
-    else if (!basket.length && !requestDraft && rows("products")[0]) {
+      setBasket([...basket, { product: p.id, qty: p.moq || 1 }]);
+    else if (
+      !portal &&
+      !basket.length &&
+      !requestDraft &&
+      rows("products")[0]
+    ) {
       const first = rows("products")[0];
       setBasket([{ product: first.id, qty: first.moq }]);
     }
     if (!requestDraft)
       setRequestDraft({
         customer: rows("customers")[0]?.id || "",
-        currency: displayCurrency(en),
+        currency: rows("customers")[0]?.currency || "CNY",
         type: "inquiry",
         eta: future(),
         address: rows("customers")[0]?.address || "",
@@ -786,6 +964,42 @@ function Session({ end }: { end: () => void }) {
     setDetail({ ...order, detailKind: "orders" });
   }
   function openTask(n: Row) {
+    if (!portal && n.kind === "tasks") {
+      go("notifications");
+      setTaskTab("assigned");
+      setTaskTarget(n.entity);
+      return;
+    }
+    if (!portal && n.kind === "adjustments") {
+      go("inventory");
+      setAdjustmentTarget(true);
+      setQuery(n.product);
+      setStatusFilter("all");
+      return;
+    }
+    if (!portal && n.kind === "receipts") {
+      const row = rows("receipts").find((r) => r.id === n.entity);
+      if (row) {
+        setAux({ kind: "verify-receipt", row });
+        return;
+      }
+    }
+    if (!portal && n.kind === "inquiries") {
+      go("inquiries", "all");
+      setQuery(n.entity);
+      const row = rows("inquiries").find((i) => i.id === n.entity);
+      if (row) setAux({ kind: "inquiries", row });
+      return;
+    }
+    if (portal && n.kind === "inquiries") {
+      const row = rows("inquiries").find((i) => i.id === n.entity);
+      if (row) {
+        go("quotes");
+        setPortalQuoteTab("requests");
+        setAux({ kind: "inquiries", row });
+        return;
+      }
+    }
     if (n.kind === "contracts") {
       const c = rows("contracts").find((c) => c.id === n.entity);
       if (c) {
@@ -797,17 +1011,39 @@ function Session({ end }: { end: () => void }) {
       const row = rows(kind).find((r) => r.id === n.entity);
       if (!row) continue;
       if (kind === "customers") {
-        go(kind);
-        setQuery(row.id);
+        if (portal) {
+          go("profile");
+          return;
+        }
+        location.hash = "#customer/" + encodeURIComponent(row.id);
       } else if (kind === "orders") openOrder(row);
-      else setDetail({ ...row, detailKind: kind });
+      else {
+        if (!portal) go("quotes", "all");
+        setDetail({ ...row, detailKind: kind });
+      }
       return;
     }
     setTaskTab("todo");
     go("notifications");
     setQuery(n.entity || "");
   }
-  function quote(q?: Row, source?: Row) {
+  function quote(q?: Row, source?: Row, account?: Row) {
+    const requestCustomer =
+      source?.customer || (q?.inquiry ? q.customer : undefined);
+    const referenceFx = rows("referenceRate")[0];
+    const savedFx = q?.status === "draft" ? q.fx : undefined;
+    const initialPrice = (productId: string) => {
+      const product = rows("products").find((p) => p.id === productId);
+      if (!product) return "";
+      if (source?.currency !== "USD") return product.price;
+      return referenceFx?.rate
+        ? new Decimal(product.price)
+            .div(referenceFx.rate)
+            .toDecimalPlaces(2)
+            .toNumber()
+        : "";
+    };
+    window.scrollTo({ top: 0 });
     setDetail(null);
     setForm({
       title: T(
@@ -815,60 +1051,60 @@ function Session({ end }: { end: () => void }) {
         q ? "Edit / revise quotation" : "New quotation",
       ),
       quote: true,
+      referenceFx,
+      savedFx,
+      savedDraft: q?.status === "draft" ? q.id : undefined,
+      sourceLabel: source?.id || q?.inquiry,
       items: q?.items ||
         source?.items?.map((i: any) => ({
           ...i,
-          price:
-            (source.currency === "CNY"
-              ? rows("products").find((p) => p.id === i.product)?.price
-              : rows("products").find((p) => p.id === i.product)?.usd) || 0,
+          price: initialPrice(i.product),
         })) || [
           {
-            product: source?.product || rows("products")[0]?.id,
-            qty: source?.qty || 100,
-            price:
-              productPrice(
-                rows("products").find(
-                  (p) => p.id === (source?.product || rows("products")[0]?.id),
-                ),
-                source?.currency || displayCurrency(en),
-              ) ?? 0,
+            product: source?.product || "",
+            qty: source?.qty || "",
+            price: source?.product ? initialPrice(source.product) : "",
           },
         ],
       fields: [
         {
           key: "customer",
-          label: "客户 / Customer",
-          options: customerOptions,
-          value: q?.customer || source?.customer,
+          label: T("客户", "Customer"),
+          options: requestCustomer
+            ? customerOptions.filter((c) => c.value === requestCustomer)
+            : [
+                { value: "", label: T("选择客户", "Choose customer") },
+                ...customerOptions,
+              ],
+          value: q?.customer || source?.customer || account?.id || "",
         },
         {
           key: "currency",
-          label: "币种 / Currency",
+          label: T("币种", "Currency"),
           options: ["USD", "CNY"].map((v) => ({ value: v, label: v })),
-          value: q?.currency || source?.currency || displayCurrency(en),
+          value: q?.currency || source?.currency || account?.currency || "CNY",
         },
         {
           key: "depositPct",
-          label: "预付款 %",
+          label: T("预付款 %", "Deposit %"),
           type: "number",
           value: q?.depositPct ?? 30,
         },
         {
           key: "valid",
-          label: "有效期至 / Valid until",
+          label: T("有效期至", "Valid until"),
           type: "date",
           value: q?.valid || future(14),
         },
         {
           key: "eta",
-          label: "交期 / Delivery",
+          label: T("交期", "Delivery"),
           type: "date",
           value: q?.eta || source?.eta || future(),
         },
         {
           key: "balanceDue",
-          label: "尾款到期 / Balance due",
+          label: T("尾款到期", "Balance due"),
           type: "date",
           value:
             q?.balanceDue ||
@@ -880,59 +1116,57 @@ function Session({ end }: { end: () => void }) {
         },
         {
           key: "paymentTerms",
-          label: "付款条款 / Payment terms",
-          value: q?.paymentTerms || "预付款到账安排生产，余款于约定日期结清",
+          label: T("付款条款", "Payment terms"),
+          value:
+            q?.paymentTerms ??
+            T(
+              "预付款到账安排生产，余款于约定日期结清",
+              "Production begins after the deposit is received. The balance is due on the agreed date.",
+            ),
           required: false,
         },
         {
           key: "freight",
-          label: "运费 / Freight",
+          label: T("运费", "Freight"),
           type: "number",
           value: q?.freight || 0,
         },
         {
           key: "fees",
-          label: "其他费用 / Other fees",
+          label: T("其他费用", "Other fees"),
           type: "number",
           value: q?.fees || 0,
         },
         {
           key: "discount",
-          label: "优惠金额 / Discount",
+          label: T("优惠金额", "Discount"),
           type: "number",
           value: q?.discount || 0,
         },
         {
-          key: "fxId",
-          label: "汇率版本 / FX version",
-          required: false,
-          options: [
-            { value: "", label: "最新参考值 / Latest reference" },
-            ...rows("rates")
-              .filter((r) => !r.invalid || r.id === q?.fx?.id)
-              .map((r) => ({
-                value: r.id,
-                label: `${r.date} · ${r.rate} · ${r.source}`,
-              })),
-          ],
-          value: q?.fx?.id || rows("products")[0]?.pricingFx?.id || "",
-        },
-        {
           key: "taxNotes",
-          label: "税费说明 / Taxes",
+          label: T("税费说明", "Taxes"),
           value: q?.taxNotes || "",
           required: false,
         },
-        { key: "terms", label: "贸易条款 / Terms", value: q?.terms || "FOB" },
-        { key: "port", label: "装运港 / Port", value: q?.port || "Shanghai" },
+        {
+          key: "terms",
+          label: T("贸易条款", "Terms"),
+          value: q?.terms || "FOB",
+        },
+        {
+          key: "port",
+          label: T("装运港", "Port"),
+          value: q?.port || "Shanghai",
+        },
         {
           key: "destination",
-          label: "目的地 / Destination",
-          value: q?.destination || source?.address || "",
+          label: T("目的地", "Destination"),
+          value: q?.destination || source?.address || account?.address || "",
         },
         {
           key: "note",
-          label: "对客说明 / Notes",
+          label: T("对客说明", "Notes"),
           type: "textarea",
           required: false,
           value: q?.note || "",
@@ -948,6 +1182,18 @@ function Session({ end }: { end: () => void }) {
               ? { id: q.id }
               : { revisionOf: q.id }
             : {}),
+        }).then((saved) => {
+          if (source || (page === "quotes" && q && q.status !== "draft")) {
+            go("quotes", "all");
+            setQuery(saved.inquiry || saved.id);
+          }
+          setNotice(
+            T(
+              `已保存报价草稿 ${saved.id}`,
+              `Quotation draft ${saved.id} saved`,
+            ),
+          );
+          return saved;
         }),
     });
   }
@@ -967,45 +1213,45 @@ function Session({ end }: { end: () => void }) {
       fields: [
         {
           key: "customer",
-          label: "付款客户",
+          label: T("付款客户", "Paying customer"),
           options: customerOptions,
           value: o?.customer,
         },
         {
           key: "currency",
-          label: "币种",
+          label: T("币种", "Currency"),
           options: ["USD", "CNY"].map((v) => ({ value: v, label: v })),
           value: o?.currency,
         },
         {
           key: "amount",
-          label: "金额 / Amount",
+          label: T("金额", "Amount"),
           type: "number",
           value: o ? Math.max(0, o.total - o.paid) : 0,
         },
         {
           key: "receivedAt",
-          label: "实际收款日期 / Received date",
+          label: T("实际收款日期", "Received date"),
           type: "date",
           value: today(),
         },
         {
           key: "settlementRate",
-          label: "实际结算汇率（如有）",
+          label: T("实际结算汇率（如有）", "Settlement rate (if available)"),
           required: false,
           type: "number",
         },
         {
           key: "collectionKind",
-          label: "回款性质",
+          label: T("回款性质", "Payment type"),
           options: [
-            { value: "deposit", label: "定金" },
-            { value: "balance", label: "尾款" },
+            { value: "deposit", label: T("定金", "Deposit") },
+            { value: "balance", label: T("尾款", "Balance") },
           ],
           value: o?.paid ? "balance" : "deposit",
         },
-        { key: "transaction", label: "银行交易号 / Transaction ID" },
-        { key: "note", label: "说明 / Note", type: "textarea" },
+        { key: "transaction", label: T("银行交易号", "Transaction ID") },
+        { key: "note", label: T("说明", "Note"), type: "textarea" },
       ],
       submit: (v) =>
         run("receipt-create", {
@@ -1022,9 +1268,50 @@ function Session({ end }: { end: () => void }) {
         }),
     });
   }
+  function contractUpload(order?: Row) {
+    return (
+      <details className="contract-upload">
+        <summary className="btn">
+          {T("上传合同文件", "Upload contract file")}
+        </summary>
+        <ContractUpload
+          en={en}
+          orders={
+            order
+              ? orderOptions.filter((o) => o.value === order.id)
+              : orderOptions
+          }
+          contracts={rows("contracts")}
+          send={async (b) => {
+            await api("contracts", b);
+            await load();
+            setNotice(T("合同已保存", "Contract saved"));
+          }}
+          onError={setError}
+        />
+      </details>
+    );
+  }
+  function signContract(c: Row) {
+    openForm(
+      T("登记人工签署", "Record signature"),
+      [
+        {
+          key: "signedAt",
+          label: T("实际签署日期", "Date signed"),
+          type: "date",
+          value: today(),
+        },
+      ],
+      "contract-sign",
+      { id: c.id },
+    );
+  }
   function contract(c?: Row) {
     openForm(
-      c ? "创建合同新版本" : "创建合同档案",
+      c
+        ? T("创建合同新版本", "New contract version")
+        : T("创建合同档案", "Create contract record"),
       [
         {
           key: "order",
@@ -1032,16 +1319,20 @@ function Session({ end }: { end: () => void }) {
           options: c ? [{ value: c.order, label: c.order }] : orderOptions,
           value: c?.order,
         },
-        { key: "name", label: "合同标题", value: c?.name || "采购合同" },
+        {
+          key: "name",
+          label: T("合同标题", "Contract title"),
+          value: c?.name || "采购合同",
+        },
         {
           key: "valid",
-          label: "有效期",
+          label: T("有效期", "Valid until"),
           type: "date",
           value: c?.valid || future(90),
         },
         {
           key: "terms",
-          label: "合同条款 / 说明",
+          label: T("合同条款 / 说明", "Contract terms / Notes"),
           type: "textarea",
           value: c?.terms || "",
           required: false,
@@ -1185,19 +1476,45 @@ function Session({ end }: { end: () => void }) {
             ? user?.role === "owner"
             : id === "mails"
               ? ["owner", "manager"].includes(user?.role || "")
-              : id === "settings"
+              : ["settings", "rules", "data"].includes(id)
                 ? ["owner", "manager"].includes(user?.role || "")
                 : id !== "profile";
-  const go = (id: string, filter = "all") => {
+  const savedListViews = useRef<
+    Record<string, { query: string; filter: string }>
+  >({});
+  const go = (id: string, filter?: string) => {
+    if (location.hash.startsWith("#customer")) {
+      history.replaceState(null, "", location.pathname + location.search);
+      window.dispatchEvent(new HashChangeEvent("hashchange"));
+    }
+    if (form?.quote) setForm(null);
     setFinanceTarget(null);
+    setTaskTarget("");
+    setAdjustmentTarget(false);
     window.scrollTo({ top: 0 });
     setSummaryDetail(null);
+    if (!portal) savedListViews.current[page] = { query, filter: statusFilter };
+    const previous =
+      !portal && filter === undefined ? savedListViews.current[id] : undefined;
+    if (!portal && (id === "inquiries" || id === "quotes"))
+      lastStaffDocumentTab.current = id;
     setPage(id);
-    setQuery("");
-    setStatusFilter(filter);
+    if (portal && id === "quotes") setPortalQuoteTab("quotes");
+    setQuery(previous?.query || "");
+    if (id === "notifications" && filter === "todo") setTaskTab("todo");
+    setStatusFilter(
+      (filter === "todo" ? "all" : filter) || previous?.filter || "all",
+    );
     setDetail(null);
     setMobile(false);
   };
+  const allocationTotal = (r: Row) =>
+    (r.allocations || []).reduce(
+      (sum: number, a: { amount: number }) => sum + Number(a.amount),
+      0,
+    );
+  const unallocated = (r: Row) =>
+    Math.round((r.amount - allocationTotal(r)) * 100) / 100;
   const filtered = (kind: string) =>
     rows(kind).filter(
       (r) =>
@@ -1216,6 +1533,10 @@ function Session({ end }: { end: () => void }) {
           .toLowerCase()
           .includes(query.toLowerCase()) &&
         (statusFilter === "all" ||
+          (kind === "quotes" &&
+            statusFilter === "awaiting_publication" &&
+            r.status === "approved" &&
+            !r.published) ||
           (statusFilter === "可确认" &&
             r.status === "approved" &&
             r.published &&
@@ -1261,7 +1582,7 @@ function Session({ end }: { end: () => void }) {
       setSummaryDetail({
         page,
         label,
-        heads: ["记录", "状态 / 资料"],
+        heads: [T("记录", "Record"), T("状态 / 资料", "Status / Details")],
         cells: records.map((r) => [
           r.id,
           field ? r[field] : r.name || r.status || r.title || "—",
@@ -1272,6 +1593,7 @@ function Session({ end }: { end: () => void }) {
     contracts = rows("contracts"),
     orders = rows("orders"),
     notifications = rows("notifications");
+  const actionable = user && !portal ? workItems(data, user, en, today()) : [];
   const ar = orders.filter(
     (o) =>
       o.currency === paymentCurrency &&
@@ -1295,35 +1617,39 @@ function Session({ end }: { end: () => void }) {
   });
   const summaries: Record<string, any[]> = {
     inquiries: [
-      numberCard("全部询价", rows("inquiries"), "当前授权范围"),
       numberCard(
-        "待受理",
-        rows("inquiries").filter((r) => r.status === "new"),
-        "等待创建报价",
+        T("全部询价", "Purchase requests"),
+        rows("inquiries"),
+        T("当前授权范围", "In your scope"),
       ),
       numberCard(
-        "已报价 / 转订单",
+        T("待受理", "Awaiting review"),
+        rows("inquiries").filter((r) => r.status === "new"),
+        T("等待创建报价", "Ready to quote"),
+      ),
+      numberCard(
+        T("已报价 / 转订单", "Quoted / ordered"),
         rows("inquiries").filter((r) =>
           ["quoted", "ordered"].includes(r.status),
         ),
-        "已有后续业务",
+        T("已有后续业务", "Linked to a quotation or order"),
       ),
     ],
     quotes: [
       numberCard(
-        "待发布",
+        T("待发布", "Awaiting publication"),
         rows("quotes").filter((r) => r.status === "approved" && !r.published),
-        "已批准，等待对客发布",
+        T("已批准，等待对客发布", "Approved, ready to publish"),
       ),
       numberCard(
-        "待审批",
+        T("待审批", "Awaiting approval"),
         rows("quotes").filter((r) => r.status === "pending"),
-        "独立审批",
+        T("独立审批", "Awaiting independent review"),
       ),
       numberCard(
-        "客户已接受",
+        T("客户已接受", "Accepted quotations"),
         rows("quotes").filter((r) => r.status === "accepted"),
-        "已确认转单",
+        T("已确认转单", "Converted to orders"),
       ),
     ],
     orders: [
@@ -1344,31 +1670,47 @@ function Session({ end }: { end: () => void }) {
       ),
     ],
     inventory: [
-      numberCard("库存商品", stock, "单仓成品库存 SKU", "sku"),
+      numberCard(
+        T("库存商品", "Stocked products"),
+        stock,
+        T("单仓成品库存 SKU", "Finished-goods SKUs"),
+        "sku",
+      ),
       {
-        label: "实物 / 预留",
-        hint: "按商品计价单位分别统计",
+        label: T("实物 / 预留", "On hand / reserved"),
+        hint: T("按商品计价单位分别统计", "Totals by product unit"),
         value:
-          quantitySummary(stock.map((p) => ({ ...p, qty: p.stock }))) +
+          (quantitySummary(
+            stock.map((p) => ({ ...p, qty: p.stock })),
+            en,
+          ) || "0") +
           " / " +
-          quantitySummary(stock.map((p) => ({ ...p, qty: p.reserved }))),
+          (quantitySummary(
+            stock.map((p) => ({ ...p, qty: p.reserved })),
+            en,
+          ) || "0"),
         onClick: () =>
           setSummaryDetail({
             page,
-            label: "库存数量",
-            heads: ["SKU", "实物", "预留", "可用"],
+            label: T("库存数量", "Stock quantities"),
+            heads: [
+              "SKU",
+              T("实物", "On hand"),
+              T("预留", "Reserved"),
+              T("可用", "Available"),
+            ],
             cells: stock.map((r) => [
               r.sku,
-              `${r.stock} ${productUnit(r)}`,
-              `${r.reserved} ${productUnit(r)}`,
-              `${r.stock - r.reserved} ${productUnit(r)}`,
+              `${r.stock} ${productUnit(r, en)}`,
+              `${r.reserved} ${productUnit(r, en)}`,
+              `${r.stock - r.reserved} ${productUnit(r, en)}`,
             ]),
           }),
       },
       numberCard(
-        "低库存商品",
+        T("低库存商品", "Low-stock products"),
         stock.filter((p) => p.stock - p.reserved < (p.safe || 0)),
-        "可用库存低于安全库存",
+        T("可用库存低于安全库存", "Available quantity is below safety stock"),
         "sku",
       ),
     ],
@@ -1400,12 +1742,7 @@ function Session({ end }: { end: () => void }) {
       ),
     ],
     notifications: [
-      numberCard(
-        "待处理",
-        notifications.filter((n) => !n.resolved),
-        "业务处理后解除",
-        "title",
-      ),
+      numberCard("待处理", actionable, "本人可处理的业务事项", "title"),
       numberCard(
         "未读",
         notifications.filter((n) => !n.read && !n.resolved),
@@ -1431,7 +1768,16 @@ function Session({ end }: { end: () => void }) {
         }}
       />
     );
-  const title = navigation.find((n) => n[0] === page);
+  const pageLabel = (id: string, zh: string, english: string) => {
+    if (id === "settings" && user?.role === "manager")
+      return T("权限说明", "Access guide");
+    if (id === "rules" && user?.role === "manager")
+      return T("提醒规则说明", "Reminder rules");
+    if (id === "commissions" && user?.role === "sales")
+      return T("我的销售业绩", "My sales performance");
+    return T(zh, english);
+  };
+  const title = navigation.find((n) => n[0] === navigationPage);
   if (!ready) return <div className="loading">VESTA · Loading workspace…</div>;
   if (user && !data.products && !error)
     return (
@@ -1491,6 +1837,8 @@ function Session({ end }: { end: () => void }) {
   );
   const table = (heads: string[], body: React.ReactNode[][]) => (
     <RecordsTable
+      key={JSON.stringify([page, query, statusFilter])}
+      paginate
       heads={heads}
       rows={body}
       empty={
@@ -1509,8 +1857,8 @@ function Session({ end }: { end: () => void }) {
                 )
               : portal && page === "orders"
                 ? T(
-                    "接受已发布报价后生成正式订单；已提交的采购需求显示在申请区。",
-                    "Accept a published quotation to create an order. Purchase requests appear in Submitted requests.",
+                    "接受已发布报价后生成正式订单。可在「询价与报价」查看采购需求。",
+                    "Accept a published quotation to create an order. Track purchase requests in Requests & quotations.",
                   )
                 : portal && page === "quotes"
                   ? T(
@@ -1598,44 +1946,67 @@ function Session({ end }: { end: () => void }) {
           </div>
         </a>
         <div className="nav-caption">
-          {portal ? "CUSTOMER PORTAL" : "BUSINESS OPERATIONS"}
+          {portal
+            ? T("客户门户", "CUSTOMER PORTAL")
+            : T("业务导航", "BUSINESS OPERATIONS")}
         </div>
         <nav
           id="workspace-navigation"
           aria-label={T("主导航", "Main navigation")}
         >
-          {navigation
-            .filter((n) => allowed(n[0]))
-            .map(([id, zh, eng, Icon]) => (
-              <React.Fragment key={id}>
-                {!portal && id === "notifications" && (
-                  <div className="nav-section">
-                    {T("协作与管理", "Workspace tools")}
-                  </div>
-                )}
+          {portal ? (
+            navigation
+              .filter(([id]) => allowed(id))
+              .map(([id, , , Icon]) => (
                 <button
-                  aria-current={page === id ? "page" : undefined}
-                  className={page === id ? "nav-item active" : "nav-item"}
+                  key={id}
+                  className={
+                    "nav-item" +
+                    (page === id || (id === "orders" && page === "contracts")
+                      ? " active"
+                      : "")
+                  }
+                  aria-current={
+                    page === id || (id === "orders" && page === "contracts")
+                      ? "page"
+                      : undefined
+                  }
                   onClick={() => go(id)}
                 >
                   <Icon size={18} />
-                  <span>{portal ? T(...portalTitles[id]) : T(zh, eng)}</span>
-                  {id === "notifications" &&
-                    rows("notifications").some((n) => !n.read) && <i />}
+                  <span>{T(...portalTitles[id])}</span>
                 </button>
-              </React.Fragment>
-            ))}
+              ))
+          ) : (
+            <WorkspaceNavigation
+              userId={user.id}
+              page={navigationPage}
+              en={en}
+              onGo={(id) =>
+                go(id === "quotes" ? lastStaffDocumentTab.current : id)
+              }
+              links={navigation
+                .filter(([id]) => allowed(id))
+                .map(([id, zh, eng, icon]) => ({
+                  id,
+                  label: pageLabel(id, zh, eng),
+                  icon,
+                }))}
+            />
+          )}
         </nav>
         <div className="side-foot">
-          <div className="local-label">
-            <span />
-            {operating ? "VESTA CRM" : "LOCAL DEMO"}{" "}
-            <small>
-              {operating
-                ? T("本机运营", "Local operations")
-                : T("仅本地 · 虚构数据", "Local fictional data")}
-            </small>
-          </div>
+          {!portal && (
+            <div className="local-label">
+              <span />
+              {operating ? "VESTA CRM" : "LOCAL DEMO"}{" "}
+              <small>
+                {operating
+                  ? T("本机运营", "Local operations")
+                  : T("仅本地 · 虚构数据", "Local fictional data")}
+              </small>
+            </div>
+          )}
           <div className="profile">
             <span className="avatar">{user.name.slice(0, 1)}</span>
             <div>
@@ -1685,15 +2056,29 @@ function Session({ end }: { end: () => void }) {
             >
               <Menu size={20} />
             </button>
-            <span>{portal ? "Customer portal" : "Workspace"}</span>
+            <span>
+              {portal
+                ? T("客户门户", "Customer portal")
+                : T("工作台", "Workspace")}
+            </span>
             <ChevronRight size={14} />
             <strong>
               {portal
                 ? T(...portalTitles[page])
-                : T(title?.[1] || "", title?.[2] || "")}
+                : pageLabel(navigationPage, title?.[1] || "", title?.[2] || "")}
             </strong>
           </div>
+          <TodayRate rate={data.referenceRate?.[0]} en={en} />
           <div className="top-actions">
+            {!portal && (
+              <button
+                className="icon-btn"
+                aria-label={T("查看我的待办", "Open my tasks")}
+                onClick={() => go("notifications")}
+              >
+                <Bell size={17} />
+              </button>
+            )}
             {!portal && (
               <button
                 className="btn compact entry-trigger"
@@ -1707,10 +2092,18 @@ function Session({ end }: { end: () => void }) {
                 className="top-search"
                 onSubmit={(e) => {
                   e.preventDefault();
-                  go("data");
+                  go("search");
                 }}
               >
-                <button className="btn compact">
+                <button
+                  ref={searchTrigger}
+                  className="btn compact"
+                  aria-keyshortcuts="Control+k Meta+k"
+                  title={T(
+                    "全局搜索 (Ctrl / ⌘ + K)",
+                    "Global search (Ctrl / ⌘ + K)",
+                  )}
+                >
                   <Search size={14} />
                   {T("全局检索", "Global search")}
                 </button>
@@ -1736,18 +2129,20 @@ function Session({ end }: { end: () => void }) {
                 {T("客户门户", "Customer portal")}
               </button>
             )}
-            <span className="connection">
-              <i />
-              {connected
-                ? T("本地数据库已连接", "Database connected")
-                : T("连接失败，上次同步 ", "Connection failed. Last sync ") +
+            {!portal && !connected && (
+              <span className="connection" role="status">
+                <i />
+                {T("连接失败，上次同步 ", "Connection failed. Last sync ") +
                   (lastSync || "—")}
-            </span>
+              </span>
+            )}
             {portal && (
               <>
-                <button className="btn compact" onClick={() => go("contracts")}>
-                  {T("合同", "Contracts")}
-                </button>
+                {(basket.length > 0 || requestDraft) && (
+                  <button className="btn compact" onClick={() => inquiry()}>
+                    {T("需求清单", "Basket")} ({basket.length})
+                  </button>
+                )}
                 <button
                   className="btn compact"
                   onClick={() => go("notifications")}
@@ -1777,7 +2172,28 @@ function Session({ end }: { end: () => void }) {
             </button>
           </div>
         </header>
-        <div className="content" id="workspace-content" tabIndex={-1}>
+        {form?.quote && (
+          <div className="content quote-workspace" id="quote-editor">
+            <FormModal
+              en={en}
+              form={form}
+              products={rows("products")}
+
+              orders={orderOptions}
+              onClose={() => setForm(null)}
+              onError={setError}
+              onSuccess={() => {
+                setForm(null);
+              }}
+            />
+          </div>
+        )}
+        <div
+          className="content"
+          id="workspace-content"
+          tabIndex={-1}
+          hidden={!!form?.quote}
+        >
           {!(portal && page === "products") && (
             <div
               className={
@@ -1790,24 +2206,19 @@ function Session({ end }: { end: () => void }) {
                 <h1>
                   {portal
                     ? T(...portalTitles[page])
-                    : T(title?.[1] || "", title?.[2] || "")}
+                    : pageLabel(
+                        navigationPage,
+                        title?.[1] || "",
+                        title?.[2] || "",
+                      )}
                 </h1>
-                {![
-                  "finance",
-                  "freight",
-                  "commissions",
-                  "notifications",
-                ].includes(page) && (
-                  <p>
-                    {T(
-                      (portal
-                        ? "浏览产品、提交询价、确认报价，跟踪您公司的订单与交付。"
-                        : pageDescriptions[page]) ||
-                        "从每一次询价，到每一份如期交付。",
-                      "From the first inquiry to every delivery on time.",
-                    )}
-                  </p>
-                )}
+                {!portal &&
+                  pageDescriptions[page] &&
+                  englishDescriptions[page] && (
+                    <p>
+                      {T(pageDescriptions[page], englishDescriptions[page])}
+                    </p>
+                  )}
               </div>
               <div className="heading-actions">
                 {page === "customers" &&
@@ -1928,23 +2339,28 @@ function Session({ end }: { end: () => void }) {
                 {page === "inquiries" &&
                   (sales || portal) &&
                   btn(T("+ 新建询价", "+ New request"), () => inquiry(), true)}
-                {(detail?.detailKind || page) === "quotes" &&
+                {page === "quotes" &&
                   sales &&
-                  btn("+ 新建报价", () => quote(), true)}
+                  btn(T("+ 新建报价", "+ New quotation"), () => quote(), true)}
                 {page === "receipts" &&
                   (sales || finance) &&
-                  btn("+ 登记回款", () => receipt(), true)}
-                {page === "rates" &&
-                  finance &&
                   btn(
-                    "立即查询参考汇率",
-                    () => perform("fx-refresh", {}),
+                    T("+ 提交回款线索", "+ Submit payment lead"),
+                    () => receipt(),
                     true,
                   )}
               </div>
             </div>
           )}
-          {error && (
+          {portal && serviceUnavailable && (
+            <div role="alert" className="alert error">
+              {T(
+                "暂时无法同步，请稍后点击刷新。",
+                "Unable to sync. Use Refresh to try again.",
+              )}
+            </div>
+          )}
+          {error && !(portal && serviceUnavailable) && (
             <div role="alert" className="alert error">
               <span>{error}</span>
               <button
@@ -1966,12 +2382,60 @@ function Session({ end }: { end: () => void }) {
           )}
           {page === "dashboard" && !portal && (
             <Overview
+              tasks={actionable}
+              role={user.role}
               data={data}
               en={en}
               onGo={go}
               onTask={openTask}
               onOrder={openOrder}
             />
+          )}
+          {staffSalesDocuments && (
+            <div
+              className="tabs"
+              role="tablist"
+              aria-label={T("询价与报价", "Requests & quotations")}
+            >
+              {(["inquiries", "quotes"] as const).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  id={"sales-tab-" + id}
+                  aria-controls="sales-document-list"
+                  aria-selected={page === id}
+                  tabIndex={page === id ? 0 : -1}
+                  className={page === id ? "active" : ""}
+                  onClick={() => {
+                    if (page !== id) go(id);
+                  }}
+                  onKeyDown={(event) => {
+                    if (
+                      !["ArrowLeft", "ArrowRight", "Home", "End"].includes(
+                        event.key,
+                      )
+                    )
+                      return;
+                    event.preventDefault();
+                    const next =
+                      event.key === "Home"
+                        ? "inquiries"
+                        : event.key === "End"
+                          ? "quotes"
+                          : id === "quotes"
+                            ? "inquiries"
+                            : "quotes";
+                    if (next !== id) go(next);
+                    document.getElementById("sales-tab-" + next)?.focus();
+                  }}
+                >
+                  {id === "inquiries"
+                    ? T("询价申请", "Purchase requests")
+                    : T("报价管理", "Quotations")}
+                </button>
+              ))}
+            </div>
           )}
           {summaries[page] &&
             !portal &&
@@ -1989,6 +2453,52 @@ function Session({ end }: { end: () => void }) {
               />
             </Dialog>
           )}
+          {portal && ["orders", "contracts"].includes(page) && (
+            <div
+              className="tabs"
+              role="group"
+              aria-label={T("订单视图", "Order views")}
+            >
+              {[
+                ["orders", T("正式订单", "Formal orders")],
+                ["contracts", T("合同档案", "Contracts")],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  className={page === key ? "active" : ""}
+                  aria-pressed={page === key}
+                  onClick={() => go(key)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {portal && page === "quotes" && (
+            <div
+              className="tabs"
+              role="group"
+              aria-label={T("需求与报价视图", "Request and quotation views")}
+            >
+              {[
+                ["requests", T("我的需求", "My requests")],
+                ["quotes", T("收到的报价", "Received quotations")],
+              ].map(([key, label]) => (
+                <button
+                  key={key}
+                  className={portalQuoteTab === key ? "active" : ""}
+                  aria-pressed={portalQuoteTab === key}
+                  onClick={() => {
+                    setPortalQuoteTab(key);
+                    setQuery("");
+                    setStatusFilter("all");
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
           {page !== "dashboard" &&
             page !== "customers" &&
             page !== "settings" &&
@@ -1998,6 +2508,10 @@ function Session({ end }: { end: () => void }) {
               "finance",
               "freight",
               "data",
+              "search",
+              "audits",
+              "mails",
+              "rules",
               "profile",
               "notifications",
               "receipts",
@@ -2040,6 +2554,11 @@ function Session({ end }: { end: () => void }) {
                       ? T("全部分类", "All categories")
                       : T("全部状态 / 分类", "All states / categories")}
                   </option>
+                  {page === "quotes" && !portal && (
+                    <option value="awaiting_publication">
+                      {T("待发布", "Awaiting publication")}
+                    </option>
+                  )}
                   {[
                     "confirmed",
                     "completed",
@@ -2052,7 +2571,7 @@ function Session({ end }: { end: () => void }) {
                   )}
                   {Array.from(
                     new Set(
-                      rows(page === "inventory" ? "products" : page)
+                      rows(toolbarKind)
                         .map((r) =>
                           page === "products"
                             ? r.category
@@ -2071,6 +2590,8 @@ function Session({ end }: { end: () => void }) {
                       {en
                         ? (
                             {
+                              低库存: "Low stock",
+                              正常: "Normal",
                               已完成: "Completed",
                               已签收待尾款: "Delivered, unpaid",
                               "生产 / 备货": "Production",
@@ -2095,7 +2616,7 @@ function Session({ end }: { end: () => void }) {
                   ))}
                 </select>
                 <span className="muted">
-                  {filtered(page === "inventory" ? "products" : page).length}{" "}
+                  {filtered(toolbarKind).length}{" "}
                   {T("条记录 · 当前授权范围", "records in scope")}
                 </span>
                 {["customers", "products", "quotes", "orders"].includes(page) &&
@@ -2108,6 +2629,12 @@ function Session({ end }: { end: () => void }) {
                         : "CSV"}
                     </a>
                   )}
+                {user.role === "sales" &&
+                  ["products", "orders"].includes(page) && (
+                    <a className="btn" href={"/api/v1/templates/" + page}>
+                      {T("CSV 字段模板", "CSV template")}
+                    </a>
+                  )}
                 {((page === "customers" && sales) ||
                   (page === "products" &&
                     ["owner", "manager"].includes(user.role))) && (
@@ -2117,8 +2644,19 @@ function Session({ end }: { end: () => void }) {
                 )}
               </div>
             )}
-          {page === "products" && (
-            <PricingNote product={rows("products")[0]} en={en} />
+          {page === "products" && !portal && (
+            <div className="staff-product-prices">
+              <label>
+                {T("参考币种", "Reference currency")}{" "}
+                <select
+                  value={catalogueCurrency}
+                  onChange={(e) => setSelectedCurrency(e.target.value)}
+                >
+                  <option value="CNY">CNY</option>
+                  <option value="USD">USD</option>
+                </select>
+              </label>
+            </div>
           )}
           {page === "products" && !portal && (
             <section className="card mobile-records product-catalogue">
@@ -2157,7 +2695,7 @@ function Session({ end }: { end: () => void }) {
                       <small className="sub">
                         {[
                           p.sku,
-                          categoryLabel(p.category, en),
+                          (en && p.categoryEn) || categoryLabel(p.category, en),
                           en ? p.specEn || p.spec : p.spec,
                         ]
                           .filter(Boolean)
@@ -2166,13 +2704,13 @@ function Session({ end }: { end: () => void }) {
                     </div>
                   </div>,
                   <>
-                    {productPrice(p, displayCurrency(en)) === null
+                    {productPrice(p, catalogueCurrency) === null
                       ? T("暂无美元参考价", "USD price unavailable")
                       : money(
-                          productPrice(p, displayCurrency(en))!,
-                          displayCurrency(en),
+                          productPrice(p, catalogueCurrency)!,
+                          catalogueCurrency,
                         )}
-                    <small className="sub">{displayCurrency(en)}</small>
+                    <small className="sub">{catalogueCurrency}</small>
                   </>,
                   <>
                     {p.moq} {productUnit(p)}
@@ -2210,6 +2748,8 @@ function Session({ end }: { end: () => void }) {
           {page === "products" && portal && (
             <ProductCatalogue
               en={en}
+              currency={catalogueCurrency}
+              setCurrency={setSelectedCurrency}
               products={rows("products")}
               busy={busy}
               onContact={() => go("profile")}
@@ -2219,91 +2759,110 @@ function Session({ end }: { end: () => void }) {
                 setBasket(
                   basket.some((i) => i.product === p.id)
                     ? basket.map((i) =>
-                        i.product === p.id ? { ...i, qty: i.qty + p.moq } : i,
+                        i.product === p.id
+                          ? { ...i, qty: i.qty + (p.moq || 1) }
+                          : i,
                       )
-                    : [...basket, { product: p.id, qty: p.moq }],
+                    : [...basket, { product: p.id, qty: p.moq || 1 }],
                 );
                 setNotice(
                   en
-                    ? `${p.en || p.name}: ${p.moq} ${productUnit(p, en)} added to your request.`
-                    : `${p.name}：已加入 ${p.moq} ${productUnit(p)}，可在清单中调整数量。`,
+                    ? `${p.en || p.name}: ${p.moq || 1} ${productUnit(p, en)} added to your request.`
+                    : `${p.name}：已加入 ${p.moq || 1} ${productUnit(p)}，可在清单中调整数量。`,
                 );
               }}
             />
           )}
-          {portal && (basket.length > 0 || requestDraft) && (
-            <div className="basket-bar">
-              <span>
-                {basket.length} {T("种商品", "products")} ·{" "}
-                <strong
-                  className="basket-count"
-                  key={basket.reduce((s, i) => s + i.qty, 0)}
-                >
-                  {quantitySummary(
-                    basket.map((i) => ({
-                      ...rows("products").find((p) => p.id === i.product),
-                      qty: i.qty,
-                    })),
-                    en,
-                  )}
-                </strong>{" "}
-              </span>
-              <div className="basket-actions">
-                {basketUndo && (
-                  <button
-                    className="btn"
-                    onClick={() => {
-                      setBasket(basketUndo);
-                      setBasketUndo(null);
-                      setNotice(
-                        T(
-                          "已撤销上次添加，清单已恢复。",
-                          "Last addition undone. Your previous basket is restored.",
-                        ),
-                      );
-                    }}
+          {portal &&
+            page === "products" &&
+            (basket.length > 0 || requestDraft) && (
+              <div className="basket-bar">
+                <span>
+                  {basket.length} {T("种商品", "products")} ·{" "}
+                  <strong
+                    className="basket-count"
+                    key={basket.reduce((s, i) => s + i.qty, 0)}
                   >
-                    {T("撤销上次添加", "Undo last addition")}
+                    {quantitySummary(
+                      basket.map((i) => ({
+                        ...rows("products").find((p) => p.id === i.product),
+                        qty: i.qty,
+                      })),
+                      en,
+                    )}
+                  </strong>{" "}
+                </span>
+                <div className="basket-actions">
+                  {basketUndo && (
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        setBasket(basketUndo);
+                        setBasketUndo(null);
+                        setNotice(
+                          T(
+                            "已撤销上次添加，清单已恢复。",
+                            "Last addition undone. Your previous basket is restored.",
+                          ),
+                        );
+                      }}
+                    >
+                      {T("撤销上次添加", "Undo last addition")}
+                    </button>
+                  )}
+                  <button className="btn primary" onClick={() => inquiry()}>
+                    {T("查看清单并提交需求", "Review and submit")}
                   </button>
-                )}
-                <button className="btn primary" onClick={() => inquiry()}>
-                  {T("查看清单并提交需求", "Review and submit")}
-                </button>
+                </div>
               </div>
-            </div>
+            )}
+          {page === "data" && !portal && allowed("data") && (
+            <React.Suspense
+              fallback={<p role="status">{T("正在加载…", "Loading…")}</p>}
+            >
+              <DataOperations
+                en={en}
+                role={user.role}
+                onImport={setImportKind}
+              />
+            </React.Suspense>
           )}
-          {page === "data" && !portal && (
-            <DataCenter
-              onImport={setImportKind}
-              canImportProducts={user.role === "owner"}
-              onOpen={(kind, id) => {
-                if (
-                  [
-                    "bills",
-                    "remittances",
-                    "freights",
-                    "freightPayments",
-                  ].includes(kind)
-                ) {
-                  go(kind.startsWith("freight") ? "freight" : "finance");
-                  setFinanceTarget({ kind, id });
-                  return;
-                }
-                const row = rows(kind).find((r) => r.id === id);
-                if (!row) return;
-                if (kind === "products") {
-                  setAux({ kind, row });
-                  return;
-                }
-                if (kind === "customers") {
-                  go("customers");
-                  setQuery(id);
-                  return;
-                }
-                go(kind);
-                setDetail(row);
-              }}
-            />
+          {page === "search" && !portal && (
+            <React.Suspense
+              fallback={<p role="status">{T("正在加载…", "Loading…")}</p>}
+            >
+              <GlobalSearch
+                en={en}
+                onOpen={(kind, id) => {
+                  if (
+                    [
+                      "bills",
+                      "remittances",
+                      "freights",
+                      "freightPayments",
+                    ].includes(kind)
+                  ) {
+                    go(kind.startsWith("freight") ? "freight" : "finance");
+                    setFinanceTarget({ kind, id });
+                    return;
+                  }
+                  const row = rows(kind).find((r) => r.id === id);
+                  if (!row) return;
+                  if (kind === "products") {
+                    setAux({ kind, row });
+                    return;
+                  }
+                  if (kind === "customers") {
+                    location.hash = "#customer/" + encodeURIComponent(id);
+                    return;
+                  }
+                  go(kind);
+                  if (kind === "orders") openOrder(row);
+                  else if (kind === "inquiries") setAux({ kind, row });
+                  else setDetail({ ...row, detailKind: kind });
+                }}
+              />
+            </React.Suspense>
           )}
           {page === "profile" && portal && (
             <section className="card profile-page">
@@ -2326,9 +2885,18 @@ function Session({ end }: { end: () => void }) {
               />
             </section>
           )}
+          {page === "customers" && currentTrade && trade.error && tradeFeedback}
           {page === "customers" && (
             <Customers
-              data={data}
+              en={en}
+              data={pageData || data}
+              tasksReady={!!pageData}
+              onRelated={(kind, row) =>
+                kind === "quotes"
+                  ? setDetail({ ...row, detailKind: kind })
+                  : setAux({ kind, row })
+              }
+              onQuote={(c) => quote(undefined, undefined, c)}
               user={user}
               openCustomer={query}
               onNewTask={(c) => setEntry({ mode: "task", customer: c.id })}
@@ -2339,8 +2907,13 @@ function Session({ end }: { end: () => void }) {
               onOrder={openOrder}
             />
           )}
-          {page === "inquiries" && (
-            <section className="card">
+          {page === "inquiries" && !portal && (
+            <section
+              className="card"
+              role="tabpanel"
+              id="sales-document-list"
+              aria-labelledby="sales-tab-inquiries"
+            >
               {table(
                 [
                   T("申请编号", "Request"),
@@ -2372,19 +2945,27 @@ function Session({ end }: { end: () => void }) {
                   sales ? (
                     i.status === "new" ? (
                       <>
-                        {btn("创建报价", () => quote(undefined, i))}
-                        {btn("关闭申请", () =>
+                        {btn(T("创建报价", "Create quotation"), () =>
+                          quote(undefined, i),
+                        )}
+                        {btn(T("关闭申请", "Close request"), () =>
                           openForm(
-                            "关闭申请",
-                            [{ key: "reason", label: "关闭原因" }],
+                            T("关闭申请", "Close request"),
+                            [
+                              {
+                                key: "reason",
+                                label: T("关闭原因", "Reason for closing"),
+                              },
+                            ],
                             "inquiry-close",
                             { id: i.id },
                           ),
                         )}
                       </>
                     ) : (
-                      btn("查看关联报价", () => {
-                        go("quotes");
+                      rows("quotes").some((q) => q.inquiry === i.id) &&
+                      btn(T("查看关联报价", "View quotations"), () => {
+                        go("quotes", "all");
                         setQuery(i.id);
                       })
                     )
@@ -2399,12 +2980,14 @@ function Session({ end }: { end: () => void }) {
             {page === "commissions" &&
               !portal &&
               (pageData ? (
-                <Commissions
-                  openOrder={openOrder}
-                  data={pageData}
-                  run={runInline}
-                  user={user}
-                />
+                <React.Suspense fallback={tradeFeedback}>
+                  <Commissions
+                    openOrder={openOrder}
+                    data={pageData}
+                    run={runInline}
+                    user={user}
+                  />
+                </React.Suspense>
               ) : (
                 tradeFeedback
               ))}
@@ -2423,8 +3006,13 @@ function Session({ end }: { end: () => void }) {
                 tradeFeedback
               ))}
           </TradeLanguage.Provider>
-          {page === "quotes" && (
-            <section className="card">
+          {page === "quotes" && (!portal || portalQuoteTab === "quotes") && (
+            <section
+              className="card"
+              role={portal ? undefined : "tabpanel"}
+              id={portal ? undefined : "sales-document-list"}
+              aria-labelledby={portal ? undefined : "sales-tab-quotes"}
+            >
               {table(
                 [
                   T("报价 / 版本", "Quotation / Version"),
@@ -2443,6 +3031,26 @@ function Session({ end }: { end: () => void }) {
                     <strong>
                       {q.id}
                       <small className="sub">V{q.revision}</small>
+                      {!portal &&
+                        q.inquiry &&
+                        rows("inquiries").some((i) => i.id === q.inquiry) && (
+                          <button
+                            type="button"
+                            className="link"
+                            onClick={() => {
+                              go("inquiries", "all");
+                              setQuery(q.inquiry);
+                              setAux({
+                                kind: "inquiries",
+                                row: rows("inquiries").find(
+                                  (i) => i.id === q.inquiry,
+                                )!,
+                              });
+                            }}
+                          >
+                            {T("来源询价", "Source request")} {q.inquiry}
+                          </button>
+                        )}
                     </strong>,
                     portal ? (
                       <>
@@ -2480,7 +3088,12 @@ function Session({ end }: { end: () => void }) {
                     </>,
                     q.valid,
                     <div className="actions">
-                      {btn(T("查看详情", "View details"), () => setDetail(q))}
+                      {btn(T("查看详情", "View details"), () =>
+                        setDetail({ ...q, detailKind: "quotes" }),
+                      )}
+                      {sales &&
+                        q.status === "draft" &&
+                        btn(T("编辑草稿", "Edit draft"), () => quote(q))}
                       {user.role === "owner" &&
                         q.status === "draft" &&
                         btn(T("整柜核价", "Container pricing"), () =>
@@ -2491,38 +3104,59 @@ function Session({ end }: { end: () => void }) {
               )}
             </section>
           )}
-          {page === "orders" && portal && (
+          {page === "quotes" && portal && portalQuoteTab === "requests" && (
             <section className="card section-gap">
               <div className="card-head">
                 <h3>{T("已提交的申请", "Submitted requests")}</h3>
                 {btn(
-                  T("新建订单申请", "New order request"),
+                  T("选择产品", "Browse products"),
                   () => go("products"),
                   true,
                 )}
               </div>
-              <ParityTable
+              <RecordsTable
+                empty={
+                  <EmptyState
+                    filtered={Boolean(query || statusFilter !== "all")}
+                    title={
+                      query || statusFilter !== "all"
+                        ? T("没有符合条件的申请", "No matching requests")
+                        : T("还没有采购申请", "No requests yet")
+                    }
+                    description={
+                      query || statusFilter !== "all"
+                        ? T(
+                            "调整关键词或状态后重试。",
+                            "Try another search or status.",
+                          )
+                        : T(
+                            "在产品目录选择商品，提交后可在这里跟踪销售处理进度。",
+                            "Select products in the catalogue and follow your request here after submitting it.",
+                          )
+                    }
+                  />
+                }
                 heads={[
                   T("申请编号", "Reference"),
                   T("类型", "Type"),
-                  T("商品数量", "Units"),
+                  T("提交日期", "Submitted"),
                   T("状态", "Status"),
                   T("操作", "Action"),
                 ]}
-                rows={rows("inquiries").map((i) => [
-                  i.id,
-                  i.type === "order_request"
-                    ? T("订单申请", "Order request")
-                    : T("询价申请", "Inquiry"),
-                  (i.items || [{ qty: i.qty }]).reduce(
-                    (s: number, x: any) => s + x.qty,
-                    0,
-                  ),
-                  badge(i.status),
-                  btn(T("详情", "Details"), () =>
-                    setAux({ kind: "inquiries", row: i }),
-                  ),
-                ])}
+                rows={filtered("inquiries")
+                  .slice()
+                  .reverse()
+                  .map((i) => [
+                    i.id,
+                    i.type === "order_request"
+                      ? T("订单申请", "Order request")
+                      : T("询价申请", "Inquiry"),
+                    i.createdAt?.slice(0, 10) || "—",
+                    badge(i.status),
+                    btn(T("详情", "Details"), () =>
+                      setAux({ kind: "inquiries", row: i }),
+                    ),
+                  ])}
               />
             </section>
           )}
@@ -2646,8 +3280,8 @@ function Session({ end }: { end: () => void }) {
             <>
               <div className="tabs">
                 {[
-                  ["receivables", "订单应收"],
-                  ["ledger", "回款流水"],
+                  ["receivables", T("订单应收", "Order receivables")],
+                  ["ledger", T("回款流水", "Payment ledger")],
                 ].map(([key, label]) => (
                   <button
                     key={key}
@@ -2658,7 +3292,33 @@ function Session({ end }: { end: () => void }) {
                   </button>
                 ))}
                 <select
-                  aria-label="回款币种"
+                  aria-label={T("回款视图", "Payment filter")}
+                  value={paymentTab === "ledger" ? receiptView : receivableView}
+                  onChange={(e) =>
+                    paymentTab === "ledger"
+                      ? setReceiptView(e.target.value)
+                      : setReceivableView(e.target.value)
+                  }
+                >
+                  <option value="all">{T("全部", "All")}</option>
+                  {paymentTab === "ledger" ? (
+                    <>
+                      <option value="pending">
+                        {T("待核实", "Pending verification")}
+                      </option>
+                      <option value="unallocated">
+                        {T("已核实待分配", "Verified, still to allocate")}
+                      </option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="open">{T("未结清", "Outstanding")}</option>
+                      <option value="overdue">{T("已逾期", "Overdue")}</option>
+                    </>
+                  )}
+                </select>
+                <select
+                  aria-label={T("回款币种", "Currency")}
                   value={paymentCurrency}
                   onChange={(e) => setPaymentCurrency(e.target.value)}
                 >
@@ -2670,18 +3330,22 @@ function Session({ end }: { end: () => void }) {
                 <section className="card">
                   <ParityTable
                     heads={[
-                      "订单 / 客户",
-                      "订单金额",
-                      "已核实",
-                      "余额",
-                      "尾款到期",
-                      "操作",
+                      T("订单 / 客户", "Order / Customer"),
+                      T("订单金额", "Order total"),
+                      T("已核实", "Verified"),
+                      T("余额", "Balance"),
+                      T("尾款到期", "Balance due"),
+                      T("操作", "Actions"),
                     ]}
                     rows={rows("orders")
                       .filter(
                         (o) =>
                           o.currency === paymentCurrency &&
-                          o.status !== "cancelled",
+                          o.status !== "cancelled" &&
+                          (receivableView === "all" ||
+                            (receivableView === "open"
+                              ? o.paid < o.total
+                              : duePayment(o))),
                       )
                       .map((o) => [
                         <button className="link" onClick={() => openOrder(o)}>
@@ -2692,9 +3356,12 @@ function Session({ end }: { end: () => void }) {
                         money(o.paid, o.currency),
                         money(o.total - o.paid, o.currency),
                         <span className={duePayment(o) ? "overdue" : ""}>
-                          {o.balanceDue || "待补充"}
+                          {o.balanceDue || T("待补充", "Not recorded")}
                         </span>,
-                        o.total > o.paid && btn("登记回款", () => receipt(o)),
+                        o.total > o.paid &&
+                          btn(T("提交回款线索", "Submit payment lead"), () =>
+                            receipt(o),
+                          ),
                       ])}
                   />
                 </section>
@@ -2704,9 +3371,24 @@ function Session({ end }: { end: () => void }) {
           {page === "receipts" && paymentTab === "ledger" && (
             <section className="card">
               {table(
-                ["交易号 / 单据", "客户", "金额", "状态", "操作"],
-                filtered("receipts")
-                  .filter((r) => r.currency === paymentCurrency)
+                [
+                  T("交易号 / 单据", "Transaction / Receipt"),
+                  T("客户", "Customer"),
+                  T("金额", "Amount"),
+                  T("拟分配 / 有效核销", "Proposed / Effective allocation"),
+                  T("待分配余额", "Available to allocate"),
+                  T("状态", "Status"),
+                  T("操作", "Actions"),
+                ],
+                rows("receipts")
+                  .filter(
+                    (r) =>
+                      r.currency === paymentCurrency &&
+                      (receiptView === "all" ||
+                        (receiptView === "unallocated"
+                          ? r.status === "verified" && unallocated(r) > 0
+                          : r.status === "pending")),
+                  )
                   .map((r) => [
                     <>
                       <button
@@ -2721,12 +3403,21 @@ function Session({ end }: { end: () => void }) {
                     </>,
                     customer(r.customer),
                     money(r.amount, r.currency),
+                    r.status === "reversed"
+                      ? "—"
+                      : (r.status === "pending"
+                          ? T("拟分配 ", "Proposed ")
+                          : T("已核销 ", "Allocated ")) +
+                        money(allocationTotal(r), r.currency),
+                    r.status === "verified"
+                      ? money(unallocated(r), r.currency)
+                      : "—",
                     badge(r.status),
                     <div className="actions">
                       {finance &&
                         r.status === "pending" &&
                         btn(
-                          "核实到账",
+                          T("核实到账", "Verify receipt"),
                           () => setAux({ kind: "verify-receipt", row: r }),
                           true,
                         )}
@@ -2737,17 +3428,17 @@ function Session({ end }: { end: () => void }) {
                             <React.Fragment key={action}>
                               {btn(
                                 action === "receipt-allocate"
-                                  ? "补分配"
-                                  : "部分冲销",
+                                  ? T("补分配", "Allocate")
+                                  : T("部分冲销", "Release allocation"),
                                 () =>
                                   openForm(
                                     action === "receipt-allocate"
-                                      ? "补分配"
-                                      : "部分冲销",
+                                      ? T("补分配", "Allocate")
+                                      : T("部分冲销", "Release allocation"),
                                     [
                                       {
                                         key: "order",
-                                        label: "订单",
+                                        label: T("订单", "Order"),
                                         options: rows("orders")
                                           .filter(
                                             (o) =>
@@ -2767,11 +3458,19 @@ function Session({ end }: { end: () => void }) {
                                       },
                                       {
                                         key: "amount",
-                                        label: "金额",
+                                        label: T("金额", "Amount"),
                                         type: "number",
                                       },
                                       ...(action === "receipt-unallocate"
-                                        ? [{ key: "reason", label: "冲销原因" }]
+                                        ? [
+                                            {
+                                              key: "reason",
+                                              label: T(
+                                                "冲销原因",
+                                                "Reason for release",
+                                              ),
+                                            },
+                                          ]
                                         : []),
                                     ],
                                     action,
@@ -2783,10 +3482,15 @@ function Session({ end }: { end: () => void }) {
                         )}
                       {finance &&
                         r.status === "verified" &&
-                        btn("冲正", () =>
+                        btn(T("冲正", "Reverse"), () =>
                           openForm(
-                            "回款冲正",
-                            [{ key: "reason", label: "冲正原因" }],
+                            T("回款冲正", "Reverse receipt"),
+                            [
+                              {
+                                key: "reason",
+                                label: T("冲正原因", "Reason for reversal"),
+                              },
+                            ],
                             "receipt-reverse",
                             { id: r.id, key: crypto.randomUUID() },
                           ),
@@ -2796,187 +3500,55 @@ function Session({ end }: { end: () => void }) {
               )}
             </section>
           )}
-          {page === "inventory" && (
-            <>
-              <section className="card">
-                {table(
-                  ["SKU / 商品", "实物库存", "预留", "可用 / 安全库存", "操作"],
-                  filtered("products").map((p) => [
-                    <>
-                      {p.sku}
-                      <small className="sub">{p.name}</small>
-                    </>,
-                    p.stock,
-                    p.reserved,
-                    <>
-                      {p.stock - p.reserved}
-                      <small
-                        className={
-                          p.stock - p.reserved < (p.safe || 0)
-                            ? "sub overdue"
-                            : "sub"
-                        }
-                      >
-                        {p.stock - p.reserved < (p.safe || 0)
-                          ? "低库存 · "
-                          : ""}
-                        安全库存 {p.safe ?? "待补充"} ·{" "}
-                        {p.warehouse || "未登记"}
-                      </small>
-                    </>,
-                    warehouse
-                      ? btn("申请调整", () =>
-                          openForm(
-                            "库存调整申请",
-                            [
-                              {
-                                key: "qty",
-                                label: "数量（增加填正数，减少填负数）",
-                                type: "number",
-                              },
-                              { key: "reason", label: "调整依据" },
-                            ],
-                            "adjustment-create",
-                            { product: p.id, key: crypto.randomUUID() },
-                          ),
-                        )
-                      : "—",
-                  ]),
-                )}
-              </section>
-              <section className="card section-gap">
-                <div className="card-head">
-                  <h3>库存调整审批</h3>
-                </div>
-                {table(
-                  ["商品", "数量", "原因", "状态", "操作"],
-                  rows("adjustments").map((r) => [
-                    r.product,
-                    r.qty,
-                    r.reason,
-                    badge(r.status),
-                    user.role === "owner" && r.status === "pending"
-                      ? btn("批准调整", () =>
-                          perform("adjustment-approve", { id: r.id }),
-                        )
-                      : "—",
-                  ]),
-                )}
-              </section>
-              <section className="card section-gap">
-                <div className="card-head">
-                  <h3>库存流水</h3>
-                </div>
-                {table(
-                  ["时间", "商品", "数量", "依据"],
-                  rows("ledger")
-                    .slice()
-                    .reverse()
-                    .map((r) => [
-                      new Date(r.at).toLocaleString(),
-                      r.product,
-                      r.qty,
-                      r.order || r.type,
-                    ]),
-                )}
-              </section>
-            </>
-          )}
-          {page === "rates" && (
-            <>
-              <div className="notice-box">
-                每日参考汇率，不是银行成交价。查询时间与数据日期分别记录；已经提交的单据不会随更新重算。
-              </div>
-              <section className="card section-gap">
-                {table(
-                  ["版本 / 来源", "USD → CNY", "数据日期", "抓取时间", "操作"],
-                  filtered("rates")
-                    .slice()
-                    .reverse()
-                    .map((r) => [
-                      <>
-                        {r.id}
-                        <small className="sub">
-                          {r.source}
-                          {r.simulated ? " · 模拟" : ""}
-                          {r.invalid ? " · 数据日期异常（不可采用）" : ""}
-                        </small>
-                      </>,
-                      <strong>{r.rate}</strong>,
-                      r.date,
-                      new Date(r.fetchedAt).toLocaleString(),
-                      finance
-                        ? btn("管理确认采用", () =>
-                            openForm(
-                              "确认旧参考值",
-                              [{ key: "reason", label: "确认原因" }],
-                              "fx-confirm",
-                              { id: r.id },
-                            ),
-                          )
-                        : "—",
-                    ]),
-                )}
-              </section>
-              {finance && (
-                <div className="section-gap">
-                  {btn("录入人工汇率", () =>
-                    openForm(
-                      "人工汇率（管理）",
-                      [
-                        {
-                          key: "rate",
-                          label: "1 USD = ? CNY",
-                          type: "number",
-                        },
-                        {
-                          key: "date",
-                          label: "数据日期",
-                          type: "date",
-                          value: today(),
-                        },
-                        { key: "reason", label: "来源 / 指定原因" },
-                      ],
-                      "fx-manual",
-                    ),
-                  )}
-                </div>
-              )}
-              {rows("settings").find((s) => s.id === "fx-status")?.error && (
-                <div className="alert error section-gap">
-                  上次查询失败：
-                  {rows("settings").find((s) => s.id === "fx-status")?.error}
-                  ；已保留旧值。
-                </div>
-              )}
-            </>
+          {page === "inventory" && !portal && (
+            <React.Suspense
+              fallback={
+                <p role="status">{T("正在加载库存…", "Loading inventory…")}</p>
+              }
+            >
+              <Inventory
+                initialView={adjustmentTarget ? "adjustments" : "stock"}
+                products={rows("products")}
+                visible={filtered("products")}
+                ledger={rows("ledger")}
+                adjustments={rows("adjustments")}
+                busy={busy}
+                role={user.role}
+                en={en}
+                onProduct={(p) => setAux({ kind: "products", row: p })}
+                onRequest={(payload) => runInline("adjustment-create", payload)}
+                onApprove={(id) => perform("adjustment-approve", { id })}
+                filtered={Boolean(query.trim() || statusFilter !== "all")}
+                onClear={() => {
+                  setQuery("");
+                  setStatusFilter("all");
+                }}
+              />
+            </React.Suspense>
           )}
           {page === "contracts" && sales && (
             <div className="section-gap">
-              {btn("+ 创建合同档案", () => contract(), true)}
+              {orderOptions.length ? (
+                btn("+ 创建合同档案", () => contract(), true)
+              ) : (
+                <p>有了正式订单后，可在此建立合同档案。</p>
+              )}
             </div>
           )}
           {page === "contracts" && (
             <>
               <div className="notice-box">
-                {T(
-                  "合同档案：仅上传 PDF，最大 5MB。签署状态是人工登记，不代表电子签章。",
-                  "PDF archives only, up to 5MB. Signing status is recorded manually.",
-                )}
+                {portal
+                  ? T(
+                      "查看订单合同的版本与签署状态，可下载已有附件。",
+                      "Review contract versions and signing status, and download available files.",
+                    )
+                  : T(
+                      "合同档案：仅上传 PDF，最大 5MB。签署状态是人工登记，不代表电子签章。",
+                      "PDF archives only, up to 5MB. Signing status is recorded manually.",
+                    )}
               </div>
-              {sales && (
-                <ContractUpload
-                  en={en}
-                  orders={orderOptions}
-                  contracts={rows("contracts")}
-                  send={async (b) => {
-                    await api("contracts", b);
-                    await load();
-                    setNotice("合同已保存");
-                  }}
-                  onError={setError}
-                />
-              )}
+              {sales && !!orderOptions.length && contractUpload()}
               <section className="card section-gap">
                 {table(
                   [
@@ -3021,20 +3593,8 @@ function Session({ end }: { end: () => void }) {
                       {sales &&
                         c.status === "draft" &&
                         !!c.bytes &&
-                        btn("登记签署", () =>
-                          openForm(
-                            "登记人工签署",
-                            [
-                              {
-                                key: "signedAt",
-                                label: "实际签署日期",
-                                type: "date",
-                                value: today(),
-                              },
-                            ],
-                            "contract-sign",
-                            { id: c.id },
-                          ),
+                        btn(T("登记签署", "Record signature"), () =>
+                          signContract(c),
                         )}
                     </div>,
                   ]),
@@ -3050,7 +3610,6 @@ function Session({ end }: { end: () => void }) {
                   : []),
                 ["todo", T("待处理", "To do")],
                 ["history", T("提醒历史", "History")],
-                ...(!portal ? [["rules", T("提醒规则", "Rules")]] : []),
               ].map(([key, label]) => (
                 <button
                   className={
@@ -3067,10 +3626,37 @@ function Session({ end }: { end: () => void }) {
               ))}
             </div>
           )}
+          {page === "notifications" && !portal && taskTab === "todo" && (
+            <section className="card section-gap">
+              <RecordsTable
+                heads={[
+                  T("下一步", "Next action"),
+                  T("关联记录", "Record"),
+                  T("期限", "Due date"),
+                ]}
+                rows={actionable.map((n) => [
+                  <button className="link" onClick={() => openTask(n)}>
+                    {n.title}
+                  </button>,
+                  notificationEntity(n, data, en),
+                  n.due || "—",
+                ])}
+                empty={
+                  <EmptyState
+                    title={T(
+                      "当前没有需要您处理的事项",
+                      "You have no pending actions",
+                    )}
+                  />
+                }
+              />
+            </section>
+          )}
           {page === "notifications" && !portal && taskTab === "assigned" && (
             <TradeLanguage.Provider value={T}>
               {pageData ? (
                 <TaskPanel
+                  target={taskTarget}
                   data={pageData}
                   user={user}
                   run={runInline}
@@ -3081,181 +3667,132 @@ function Session({ end }: { end: () => void }) {
               )}
             </TradeLanguage.Provider>
           )}
-          {page === "notifications" && taskTab === "rules" && (
-            <section className="card profile-page">
-              <h3>跟进与升级规则</h3>
-              <KV
-                items={Object.entries(
-                  rows("settings").find((r) => r.id === "rules") || {},
-                )
-                  .filter(([k]) => k !== "id")
-                  .map(([k, v]) => [ruleNames[k] || k, String(v)])}
-              />
-              {["owner", "manager"].includes(user.role) &&
-                btn("配置提醒规则", () => {
-                  go("settings");
-                  setSettingsTab("rules");
-                })}
-              {user.role === "sales" && (
-                <p>客户维护与单据跟进分别计时，已读不重置到期时间。</p>
-              )}
-            </section>
-          )}
-          {page === "notifications" &&
-            taskTab !== "rules" &&
-            (portal || taskTab !== "assigned") && (
-              <>
-                <div className="notice-box">
-                  {T(
-                    "提醒由后端持续扫描。已读不会重置业务跟进时间。",
-                    "Reminders run on the server. Reading does not reset follow-up dates.",
-                  )}
-                </div>
-                {["owner", "manager"].includes(user.role) && (
-                  <div className="section-gap">
-                    {btn("立即扫描", () => perform("scan", {}))}
-                  </div>
-                )}
-                <section className="card section-gap">
-                  {table(
-                    [
-                      T("提醒", "Notification"),
-                      T("关联记录", "Record"),
-                      T("状态", "Status"),
-                      T("操作", "Action"),
-                    ],
-                    filtered("notifications")
-                      .filter((n) => taskTab === "history" || !n.resolved)
-                      .map((n) => [
-                        <>
-                          {notificationTitle(n, en)}
-                          <small className="sub">
-                            {n.due ? new Date(n.due).toLocaleString() : ""} ·{" "}
-                            {n.level === "escalation"
-                              ? T("升级提醒", "Escalated")
-                              : T("常规提醒", "Standard")}{" "}
-                            ·{" "}
-                            {rows("salesDirectory").find(
-                              (s) => s.id === n.recipient,
-                            )?.name ||
-                              {
-                                owner: T("管理", "Owner"),
-                                manager: T("经理", "Manager"),
-                                sales: T("销售", "Sales"),
-                              }[n.recipient as string] ||
-                              n.recipient}
-                          </small>
-                        </>,
-                        <button className="link" onClick={() => openTask(n)}>
-                          {notificationEntity(n, data, en)}
-                        </button>,
-                        n.resolved
-                          ? T("已解除", "Resolved")
-                          : n.read
-                            ? T("已读，待处理", "Read, pending")
-                            : T("未读", "Unread"),
-                        !n.read
-                          ? btn(T("标记已读", "Mark as read"), () =>
-                              perform("notification-read", { id: n.id }),
-                            )
-                          : "—",
-                      ]),
-                  )}
-                </section>
-              </>
-            )}
-          {page === "mails" && (
+          {page === "notifications" && (portal || taskTab === "history") && (
             <>
               <div className="notice-box">
-                邮件投递记录。SMTP
-                返回接受后标记已发送；本地捕获记录可按状态区分。
+                {portal
+                  ? T(
+                      "打开关联记录查看详情，已读消息可在历史中查阅。",
+                      "Open the related record for details. Find past messages in history.",
+                    )
+                  : T(
+                      "标记已读后仍可打开原记录继续跟进。",
+                      "Open the linked record to follow up, including after marking a reminder as read.",
+                    )}
               </div>
+              {["owner", "manager"].includes(user.role) && (
+                <div className="actions section-gap">
+                  {btn(T("查看提醒规则", "View reminder rules"), () =>
+                    go("rules"),
+                  )}
+                  {btn(T("立即扫描", "Scan reminders"), () =>
+                    perform("scan", {}),
+                  )}
+                </div>
+              )}
               <section className="card section-gap">
                 {table(
-                  ["收件账号", "主题", "正文", "投递状态", "时间"],
-                  filtered("mails").map((m) => [
-                    m.recipient,
-                    m.subject,
-                    m.body,
-                    <>
-                      {m.status}
-                      {user.role === "owner" &&
-                        !m.sensitive &&
-                        ["failed", "restore-review"].includes(m.status) &&
-                        btn("重新投递", () =>
-                          perform("mail-retry", { id: m.id }),
-                        )}
-                    </>,
-                    new Date(m.at).toLocaleString(),
-                  ]),
+                  [
+                    T("提醒", "Notification"),
+                    T("关联记录", "Record"),
+                    T("状态", "Status"),
+                    T("操作", "Action"),
+                  ],
+                  filtered("notifications")
+                    .filter((n) => taskTab === "history" || !n.resolved)
+                    .map((n) => [
+                      <>
+                        {notificationTitle(n, en)}
+                        <small className="sub">
+                          {n.due ? displayTime(n.due, en) : ""} ·{" "}
+                          {n.level === "escalation"
+                            ? T("升级提醒", "Escalated")
+                            : T("常规提醒", "Standard")}{" "}
+                          ·{" "}
+                          {rows("salesDirectory").find(
+                            (s) => s.id === n.recipient,
+                          )?.name ||
+                            {
+                              owner: T("管理", "Owner"),
+                              manager: T("经理", "Manager"),
+                              sales: T("销售", "Sales"),
+                            }[n.recipient as string] ||
+                            n.recipient}
+                        </small>
+                      </>,
+                      <button className="link" onClick={() => openTask(n)}>
+                        {notificationEntity(n, data, en)}
+                      </button>,
+                      n.resolved
+                        ? T("已解除", "Resolved")
+                        : n.read
+                          ? T("已读，待处理", "Read, pending")
+                          : T("未读", "Unread"),
+                      !n.read
+                        ? btn(T("标记已读", "Mark as read"), () =>
+                            perform("notification-read", { id: n.id }),
+                          )
+                        : "—",
+                    ]),
                 )}
               </section>
             </>
           )}
-          {page === "audits" && (
-            <section className="card">
-              {table(
-                ["时间", "操作人", "操作", "对象"],
-                filtered("audits")
-                  .slice()
-                  .reverse()
-                  .map((a) => [
-                    new Date(a.at).toLocaleString(),
-                    a.actor,
-                    a.action,
-                    a.entity,
-                  ]),
-              )}
-            </section>
+          {page === "mails" && allowed("mails") && (
+            <React.Suspense
+              fallback={<p role="status">{T("正在加载…", "Loading…")}</p>}
+            >
+              <MailLog
+                en={en}
+                rows={rows("mails")}
+                retry={
+                  finance ? (id) => perform("mail-retry", { id }) : undefined
+                }
+              />
+            </React.Suspense>
           )}
-          {page === "settings" && (
+          {page === "audits" && allowed("audits") && (
+            <React.Suspense
+              fallback={<p role="status">{T("正在加载…", "Loading…")}</p>}
+            >
+              <AuditLog en={en} data={data} />
+            </React.Suspense>
+          )}
+          {["settings", "rules"].includes(page) && allowed(page) && (
             <>
-              <div className="tabs">
-                {[
-                  ["permissions", "角色与数据范围"],
-                  ["rules", "提醒规则"],
-                  ...(user.role === "owner" ? [["audit", "操作审计"]] : []),
-                ].map(([key, label]) => (
-                  <button
-                    key={key}
-                    className={settingsTab === key ? "active" : ""}
-                    onClick={() => setSettingsTab(key)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              {settingsTab === "permissions" && (
+              {page === "settings" && (
                 <>
                   {user.role === "owner" &&
                     (pageData ? (
                       <TradeLanguage.Provider value={T}>
-                        <Grants
-                          data={pageData}
-                          run={runInline}
-                          currentUser={user.id}
-                          editTeam={(member) =>
-                            openForm(
-                              T("调整员工团队", "Change staff team"),
-                              [
-                                {
-                                  key: "team",
-                                  label: T("团队编号", "Team ID"),
-                                  value: member.team,
-                                },
-                              ],
-                              "staff-team",
-                              { id: member.id },
-                            )
-                          }
-                          toggleActive={(member) =>
-                            void api("users/" + member.id + "/active", {
-                              active: !member.active,
-                            })
-                              .then(load)
-                              .catch((e) => setError(e.message))
-                          }
-                        />
+                        <React.Suspense fallback={tradeFeedback}>
+                          <Grants
+                            data={pageData}
+                            run={runInline}
+                            currentUser={user.id}
+                            editTeam={(member) =>
+                              openForm(
+                                T("调整员工团队", "Change staff team"),
+                                [
+                                  {
+                                    key: "team",
+                                    label: T("团队编号", "Team ID"),
+                                    value: member.team,
+                                  },
+                                ],
+                                "staff-team",
+                                { id: member.id },
+                              )
+                            }
+                            toggleActive={(member) =>
+                              void api("users/" + member.id + "/active", {
+                                active: !member.active,
+                              })
+                                .then(load)
+                                .catch((e) => setError(e.message))
+                            }
+                          />
+                        </React.Suspense>
                       </TradeLanguage.Provider>
                     ) : (
                       tradeFeedback
@@ -3275,7 +3812,7 @@ function Session({ end }: { end: () => void }) {
                         [
                           "经理",
                           "团队客户、报价审批、生产、发货、签收",
-                          "全量业务，无成本；不能核实回款",
+                          "本团队负责客户及关联业务；不能查看成本或核实回款",
                         ],
                         [
                           "销售",
@@ -3292,9 +3829,15 @@ function Session({ end }: { end: () => void }) {
                   </section>
                 </>
               )}
-              {user.role === "owner" && settingsTab === "rules" && (
+              {user.role === "owner" && page === "settings" && (
                 <section className="card">
-                  <h3>最近备份</h3>
+                  <h3>{T("系统状态", "System status")}</h3>
+                  <p>
+                    {connected
+                      ? T("数据库已连接", "Database connected")
+                      : T("连接失败", "Connection unavailable")}
+                  </p>
+                  <h3>{T("最近备份", "Latest backup")}</h3>
                   <p>
                     {rows("settings").find((s) => s.id === "backup-status")
                       ?.error ||
@@ -3312,7 +3855,7 @@ function Session({ end }: { end: () => void }) {
                   )}
                 </section>
               )}
-              {settingsTab === "rules" && (
+              {page === "rules" && (
                 <section className="card section-gap">
                   <div className="card-head">
                     <h3>业务规则（当前配置）</h3>
@@ -3349,18 +3892,9 @@ function Session({ end }: { end: () => void }) {
                   </div>
                 </section>
               )}
-              {settingsTab === "audit" && (
-                <ParityTable
-                  heads={["时间", "操作人", "操作", "对象"]}
-                  rows={rows("audits")
-                    .slice()
-                    .reverse()
-                    .map((a) => [a.at, a.actor, a.action, a.entity])}
-                />
-              )}
             </>
           )}
-          {reference && (
+          {reference && !portal && (
             <div className="reference-banner">
               {T("原型参考库 · 演示日期", "Prototype reference · Demo date")}{" "}
               {reference} ·{" "}
@@ -3391,34 +3925,24 @@ function Session({ end }: { end: () => void }) {
             </div>
           )}
           <footer>
-            VESTA TRADE WORKSPACE{" "}
-            <span>
-              {T(
-                "本机工作空间 · 数据保存在 PostgreSQL",
-                "Local workspace · Data stored in PostgreSQL",
-              )}
-            </span>
+            {portal ? "VESTA" : "VESTA TRADE WORKSPACE"}{" "}
+            {!portal && (
+              <span>
+                {T(
+                  "本机工作空间 · 数据保存在 PostgreSQL",
+                  "Local workspace · Data stored in PostgreSQL",
+                )}
+              </span>
+            )}
           </footer>
         </div>
       </main>
-      {importKind && (
-        <ImportModal
-          en={en}
-          kind={importKind}
-          api={api}
-          onClose={() => setImportKind(null)}
-          onDone={async () => {
-            await load();
-            setNotice("导入完成，数据已写入数据库");
-          }}
-        />
-      )}
-      {form && (
+      {form && !form.quote && (
         <FormModal
           en={en}
           form={form}
           products={rows("products")}
-          rates={rows("rates")}
+
           orders={orderOptions}
           onClose={() => setForm(null)}
           onError={setError}
@@ -3427,6 +3951,24 @@ function Session({ end }: { end: () => void }) {
           }}
         />
       )}
+      {importKind && (
+        <ImportModal
+          en={en}
+          kind={importKind}
+          api={api}
+          onClose={() => setImportKind(null)}
+          onDone={async (count) => {
+            await load();
+            setNotice(
+              T(
+                "已成功导入 " + count + " 行。",
+                "Imported " + count + " rows.",
+              ),
+            );
+          }}
+        />
+      )}
+
       {requestOpen && requestDraft && (
         <RequestDialog
           products={rows("products")}
@@ -3438,6 +3980,8 @@ function Session({ end }: { end: () => void }) {
             setBasket(items);
             setBasketUndo(null);
           }}
+          catalogueCurrency={catalogueCurrency}
+          saved={requestSaved}
           draft={requestDraft}
           onChange={setRequestDraft}
           onClose={() => setRequestOpen(false)}
@@ -3448,14 +3992,35 @@ function Session({ end }: { end: () => void }) {
             setRequestOpen(false);
           }}
           submit={async (v) => {
-            await run("inquiry-create", v);
+            const created = await api("actions/inquiry-create", v);
+            setData((previous) => ({
+              ...previous,
+              inquiries: [
+                ...(previous.inquiries || []).filter(
+                  (i) => i.id !== created.id,
+                ),
+                created,
+              ],
+            }));
+            if (portal) {
+              go("quotes");
+              setPortalQuoteTab("requests");
+            }
+            void load().catch(() =>
+              setError(
+                T(
+                  "申请已保存，暂时无法同步其他记录。请点击刷新。",
+                  "Request saved. Use Refresh to sync the remaining records.",
+                ),
+              ),
+            );
             setBasket([]);
             setBasketUndo(null);
             setRequestDraft(null);
             setNotice(
               T(
-                "采购需求已提交。可在“我的订单”的申请区查看，正式订单需确认已发布报价后生成。",
-                "Purchase request submitted. Find it in My orders under Submitted requests. A formal order requires accepting a published quotation.",
+                `申请 ${created.id} 已提交，等待销售处理。确认已发布的报价后才生成正式订单。`,
+                `Request ${created.id} submitted for sales review. Accept a published quotation to create a formal order.`,
               ),
             );
           }}
@@ -3534,7 +4099,10 @@ function Session({ end }: { end: () => void }) {
                   } catch {}
                 }}
               >
-                确认核实到账并核销
+                {T(
+                  "确认核实到账并核销",
+                  "Confirm receipt and apply allocations",
+                )}
               </button>
             ) : aux.kind === "accept" ? (
               <button
@@ -3550,6 +4118,17 @@ function Session({ end }: { end: () => void }) {
                 }}
               >
                 {T("确认接受并生成订单", "Confirm and create order")}
+              </button>
+            ) : aux.kind === "products" && !portal ? (
+              <button
+                className="btn"
+                onClick={() => {
+                  setAux(null);
+                  go("inventory");
+                  setQuery(aux.row.sku);
+                }}
+              >
+                {T("查看此 SKU 的库存记录", "View inventory for this SKU")}
               </button>
             ) : aux.kind === "products" && portal ? (
               <button
@@ -3611,15 +4190,13 @@ function Session({ end }: { end: () => void }) {
                 {T("当前任务", "Your current task")} ·{" "}
                 {portal
                   ? portalTitles[page]?.[en ? 1 : 0]
-                  : (navigation.find((n) => n[0] === page)?.[
-                      en ? 2 : 1
-                    ] as string)}
+                  : (title?.[en ? 2 : 1] as string)}
               </h3>
               <p>
                 {portal
                   ? T(
-                      "选品后加入需求清单；尚在比较方案时选“询价”，已有具体采购计划时选“订单申请”。两者都不是正式订单。关闭草稿可继续选品，刷新或退出会清空。",
-                      "Add products to your basket. Choose Inquiry to compare pricing, or Order request when quantities and delivery needs are planned. Neither creates an order. Closing keeps your draft; refreshing or signing out clears it.",
+                      "选品后加入需求清单；尚在比较方案时选“询价”，已有具体采购计划时选“订单申请”。两者都不是正式订单。草稿保存后，可在此浏览器登录同一账号继续。",
+                      "Add products to your basket. Choose Inquiry to compare pricing, or Order request when quantities and delivery needs are planned. Neither creates an order. Resume a saved draft in this browser using the same account.",
                     )
                   : user.role === "sales"
                     ? T(
@@ -3639,8 +4216,8 @@ function Session({ end }: { end: () => void }) {
               <p>
                 {portal
                   ? T(
-                      "报价页核对金额和付款条款后确认；订单页查看交付进度、已提交申请与相关文件。",
-                      "Review amounts and payment terms on Quotations before accepting. Orders shows delivery progress, submitted requests and related files.",
+                      "报价页核对金额和付款条款后确认；在我的需求中跟踪申请，订单页查看交付进度与合同。",
+                      "Review amounts and payment terms on Quotations before accepting. See My requests for applications, and My orders for delivery progress and contracts.",
                     )
                   : pageDescriptions[page] && !en
                     ? pageDescriptions[page]
@@ -3649,42 +4226,56 @@ function Session({ end }: { end: () => void }) {
                         "Use task links or record details to take the next action.",
                       )}
               </p>
-              <details className="workflow-help">
-                <summary>
-                  {T("查看完整业务流程", "View the full workflow")}
-                </summary>
-                <h3>{T("从选品到交付", "From products to delivery")}</h3>
-                <ol>
-                  {[
-                    T(
-                      "客户选品并提交需求，销售集中受理。",
-                      "Customers submit requests; sales receive them.",
-                    ),
-                    T(
-                      "销售创建报价并提交独立审批，批准后发布。",
-                      "Sales create quotations for independent approval and publication.",
-                    ),
-                    T(
-                      "客户确认报价生成订单；管理核实预付款。",
-                      "Customers accept quotations; management verifies deposits.",
-                    ),
-                    T(
-                      "经理释放生产、分批入库发货并记录签收。",
-                      "Managers release production, ship batches and record delivery.",
-                    ),
-                    T(
-                      "管理核实回款；全部签收且结清后完成。",
-                      "Management verifies payments; delivered and settled orders complete.",
-                    ),
-                    T(
-                      "客户维护和单据跟进独立计时，待办可进入业务记录。",
-                      "Customer maintenance and document follow-ups have independent schedules.",
-                    ),
-                  ].map((x) => (
-                    <li key={x}>{x}</li>
-                  ))}
-                </ol>
-              </details>
+              {user.role === "sales" && (
+                <details className="workflow-help">
+                  <summary>{T("提醒规则", "Reminder rules")}</summary>
+                  <KV
+                    items={Object.entries(
+                      rows("settings").find((r) => r.id === "rules") || {},
+                    )
+                      .filter(([k]) => k !== "id")
+                      .map(([k, v]) => [ruleNames[k] || k, String(v)])}
+                  />
+                </details>
+              )}
+              {!portal && (
+                <details className="workflow-help">
+                  <summary>
+                    {T("查看完整业务流程", "View the full workflow")}
+                  </summary>
+                  <h3>{T("从选品到交付", "From products to delivery")}</h3>
+                  <ol>
+                    {[
+                      T(
+                        "客户选品并提交需求，销售集中受理。",
+                        "Customers submit requests; sales receive them.",
+                      ),
+                      T(
+                        "销售创建报价并提交独立审批，批准后发布。",
+                        "Sales create quotations for independent approval and publication.",
+                      ),
+                      T(
+                        "客户确认报价生成订单；管理核实预付款。",
+                        "Customers accept quotations; management verifies deposits.",
+                      ),
+                      T(
+                        "经理释放生产、分批入库发货并记录签收。",
+                        "Managers release production, ship batches and record delivery.",
+                      ),
+                      T(
+                        "管理核实回款；全部签收且结清后完成。",
+                        "Management verifies payments; delivered and settled orders complete.",
+                      ),
+                      T(
+                        "客户维护和单据跟进独立计时，待办可进入业务记录。",
+                        "Customer maintenance and document follow-ups have independent schedules.",
+                      ),
+                    ].map((x) => (
+                      <li key={x}>{x}</li>
+                    ))}
+                  </ol>
+                </details>
+              )}
             </>
           ) : aux.kind === "accept" ? (
             <>
@@ -3706,6 +4297,7 @@ function Session({ end }: { end: () => void }) {
             <ProductInfo
               product={aux.row}
               en={en}
+              currency={catalogueCurrency}
               showCost={!portal && user.role === "owner"}
             />
           ) : aux.kind === "inquiries" ? (
@@ -3732,12 +4324,44 @@ function Session({ end }: { end: () => void }) {
                     { product: aux.row.product, qty: aux.row.qty },
                   ]
                 ).map((i: any) => [
-                  i.name ||
+                  (en ? i.en || i.name : i.name) ||
                     rows("products").find((p) => p.id === i.product)?.name,
                   i.qty,
                 ])}
               />
               <p>{aux.row.note}</p>
+              {rows("quotes")
+                .filter((q) => q.inquiry === aux.row.id)
+                .map((q) => (
+                  <button
+                    key={q.id}
+                    className="link"
+                    onClick={() => {
+                      go("quotes", "all");
+                      if (!portal) setQuery(aux.row.id);
+                      setAux(null);
+                      setDetail({ ...q, detailKind: "quotes" });
+                    }}
+                  >
+                    {T("查看关联报价", "View quotation")} {q.id}
+                  </button>
+                ))}
+              {portal &&
+                aux.row.order &&
+                rows("orders").some((o) => o.id === aux.row.order) && (
+                  <button
+                    className="link"
+                    onClick={() => {
+                      go("orders");
+                      openOrder(
+                        rows("orders").find((o) => o.id === aux.row.order)!,
+                      );
+                      setAux(null);
+                    }}
+                  >
+                    {T("查看正式订单", "View formal order")} {aux.row.order}
+                  </button>
+                )}
               <p className="notice-box">
                 {T(
                   "申请不是正式订单，确认已发布报价后转单。",
@@ -3823,7 +4447,14 @@ function Session({ end }: { end: () => void }) {
                 )}
               {aux.row.allocations && (
                 <ParityTable
-                  heads={["订单", "分配金额"]}
+                  heads={[
+                    "订单",
+                    aux.row.status === "verified"
+                      ? "有效核销金额"
+                      : aux.row.status === "pending"
+                        ? "拟分配金额"
+                        : "冲正前分配金额",
+                  ]}
                   rows={aux.row.allocations.map((a: any) => [
                     a.order,
                     money(a.amount, aux.row.currency),
@@ -3879,6 +4510,7 @@ function Session({ end }: { end: () => void }) {
                     <Pricing
                       key={detail.id + "/" + pricingReset}
                       quote={detail}
+                      referenceRate={data.referenceRate?.[0]?.rate}
                       run={runInline}
                       onDirty={setPricingDirty}
                     />
@@ -3894,6 +4526,30 @@ function Session({ end }: { end: () => void }) {
                 portal={!!portal}
                 en={en}
                 role={user.role}
+                onRelated={(kind, row) => {
+                  if (kind === "quotes") {
+                    setDetail({
+                      ...row,
+                      detailKind: "quotes",
+                      returnToOrder: detail,
+                    });
+                  } else setAux({ kind, row });
+                }}
+                contractActions={sales ? contractUpload(detail) : undefined}
+                contractRowActions={
+                  sales
+                    ? (c) => (
+                        <div className="actions">
+                          {btn(T("新版本", "New version"), () => contract(c))}
+                          {c.status === "draft" && c.bytes
+                            ? btn(T("登记签署", "Record signature"), () =>
+                                signContract(c),
+                              )
+                            : null}
+                        </div>
+                      )
+                    : undefined
+                }
                 onDeliver={(s) =>
                   openForm(
                     "登记签收 / Record delivery",
@@ -4071,7 +4727,12 @@ function Session({ end }: { end: () => void }) {
                 ["approved", "accepted"].includes(detail.status) && (
                   <a
                     className="btn"
-                    href={"/api/v1/quotes/" + detail.id + "/items.csv"}
+                    href={
+                      "/api/v1/quotes/" +
+                      detail.id +
+                      "/items.csv?lang=" +
+                      (en ? "en" : "zh")
+                    }
                   >
                     {T("商品明细 CSV", "Item details CSV")}
                   </a>
@@ -4151,7 +4812,11 @@ function Session({ end }: { end: () => void }) {
                 (sales || finance) &&
                 detail.total > detail.paid &&
                 detail.status !== "cancelled" &&
-                btn("登记回款", () => receipt(detail), true)}
+                btn(
+                  T("提交回款线索", "Submit payment lead"),
+                  () => receipt(detail),
+                  true,
+                )}
               {sales &&
                 ["confirmed", "draft", "pending", "approved"].includes(
                   detail.status,
@@ -4258,7 +4923,9 @@ function ContractUpload({
   send: (v: any) => Promise<void>;
   onError: (v: string) => void;
 }) {
+  const T = (zh: string, english: string) => (en ? english : zh);
   const [busy, setBusy] = useState(false);
+  const [orderId, setOrderId] = useState(orders[0]?.value || "");
   return (
     <form
       className="upload-form"
@@ -4267,7 +4934,7 @@ function ContractUpload({
         const v = new FormData(e.currentTarget),
           file = v.get("file") as File;
         if (!file.size || file.size > 5 * 1024 * 1024) {
-          onError("请选择 5MB 内 PDF");
+          onError(T("请选择 5MB 内 PDF", "Choose a PDF up to 5 MB"));
           return;
         }
         setBusy(true);
@@ -4293,17 +4960,29 @@ function ContractUpload({
         }
       }}
     >
-      <select name="order" required aria-label="关联订单">
+      <select
+        name="order"
+        required
+        aria-label={T("关联订单", "Related order")}
+        value={orderId}
+        onChange={(e) => setOrderId(e.target.value)}
+      >
         {orders.map((o) => (
           <option value={o.value} key={o.value}>
             {o.label}
           </option>
         ))}
       </select>
-      <select name="contract" aria-label="合同档案">
-        <option value="">新建独立附件档案</option>
+      <select
+        key={orderId}
+        name="contract"
+        aria-label={T("合同档案", "Contract record")}
+      >
+        <option value="">{T("新建独立附件档案", "New document")}</option>
         {contracts
-          .filter((c) => !c.bytes && c.status !== "signed")
+          .filter(
+            (c) => c.order === orderId && !c.bytes && c.status !== "signed",
+          )
           .map((c) => (
             <option key={c.id} value={c.id}>
               {c.order} · {c.name} V{c.version}
@@ -4311,12 +4990,15 @@ function ContractUpload({
           ))}
       </select>
       <label>
-        实际签署日期（已签署必填）
+        {T(
+          "实际签署日期（已签署必填）",
+          "Date signed (required for signed contracts)",
+        )}
         <input name="signedAt" type="date" />
       </label>
-      <select name="status" aria-label="签署状态">
-        <option value="draft">待签署</option>
-        <option value="signed">已签署</option>
+      <select name="status" aria-label={T("签署状态", "Signing status")}>
+        <option value="draft">{T("待签署", "Awaiting signature")}</option>
+        <option value="signed">{T("已签署", "Signed")}</option>
       </select>
       <label className="upload-file">
         {en ? "Contract PDF" : "合同 PDF 文件"}
@@ -4332,7 +5014,7 @@ function ContractUpload({
         </small>
       </label>
       <button className="btn primary" disabled={busy || !orders.length}>
-        上传合同
+        {T("上传合同", "Upload contract")}
       </button>
     </form>
   );
@@ -4349,11 +5031,15 @@ function ImportModal({
   kind: string;
   api: (path: string, body?: any) => Promise<any>;
   onClose: () => void;
-  onDone: () => Promise<void>;
+  onDone: (count: number) => Promise<void>;
 }) {
   const [preview, setPreview] = useState<any>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false);
+  const T = (zh: string, english: string) => (en ? english : zh);
+  const failures =
+    preview?.rows.filter((r: { errors: unknown[] }) => r.errors.length)
+      .length || 0;
   return (
     <div className="modal-backdrop">
       <section className="modal wide">
@@ -4361,14 +5047,14 @@ function ImportModal({
           <h2>
             {
               {
-                products: "产品",
-                customers: "客户",
-                orders: "历史订单",
-                openingAR: "期初应收",
-                openingStock: "期初库存",
+                products: T("产品", "Product"),
+                customers: T("客户", "Customer"),
+                orders: T("历史订单", "Historical order"),
+                openingAR: T("期初应收", "Opening receivables"),
+                openingStock: T("期初库存", "Opening stock"),
               }[kind]
             }{" "}
-            CSV 导入
+            {T("CSV 导入", "CSV import")}
           </h2>
           <button
             className="icon-btn"
@@ -4380,12 +5066,14 @@ function ImportModal({
         </div>
         <div className="modal-body">
           <div className="notice-box">
-            先下载模板填写业务记录，再预检。每批最多 500
-            行，仅新增；已存在的编号不会被覆盖。产品成本需管理人员在导入后单独核定。
+            {T(
+              "按模板填写业务记录，每批最多 500 行。预检通过后可确认导入新增记录。",
+              "Use the CSV template for batches of up to 500 rows. Review the results before importing new records.",
+            )}
           </div>
           <div className="upload-form">
             <a className="btn" href={"/api/v1/templates/" + kind}>
-              下载模板
+              {T("下载模板", "Download template")}
             </a>
             {kind === "products" && (
               <button
@@ -4408,11 +5096,11 @@ function ImportModal({
                   }
                 }}
               >
-                查看预检样例
+                {T("查看预检样例", "Preview sample")}
               </button>
             )}
             <input
-              aria-label="选择 CSV 文件"
+              aria-label={T("选择 CSV 文件", "Choose CSV file")}
               type="file"
               accept=".csv,text/csv"
               disabled={busy}
@@ -4422,7 +5110,7 @@ function ImportModal({
                 setError("");
                 setPreview(null);
                 if (file.size > 1024 * 1024) {
-                  setError("文件不得超过 1MB");
+                  setError(T("文件不得超过 1 MB。", "The file exceeds 1 MB."));
                   return;
                 }
                 setBusy(true);
@@ -4443,17 +5131,30 @@ function ImportModal({
           {preview && (
             <>
               <p className="section-gap">
-                {preview.count} 行 ·{" "}
                 {preview.status === "committed"
-                  ? "此文件已成功导入，不会重复新增"
-                  : "预检完成"}
+                  ? T(
+                      "已成功导入 " + preview.count + " 行。",
+                      "Imported " + preview.count + " rows.",
+                    )
+                  : T(
+                      "可导入 " +
+                        (preview.count - failures) +
+                        " 行，需修正 " +
+                        failures +
+                        " 行。",
+                      preview.count -
+                        failures +
+                        " valid rows, " +
+                        failures +
+                        " rows need correction.",
+                    )}
               </p>
               <div className="table-scroll section-gap">
                 <table>
                   <thead>
                     <tr>
-                      <th>文件行号</th>
-                      <th>结果</th>
+                      <th>{T("文件行号", "CSV line")}</th>
+                      <th>{T("结果", "Result")}</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -4465,7 +5166,9 @@ function ImportModal({
                             ? r.errors
                                 .map((e: any) => `${e.column}: ${e.message}`)
                                 .join("；")
-                            : "可导入"}
+                            : preview.status === "committed"
+                              ? T("已导入", "Imported")
+                              : T("可导入", "Valid")}
                         </td>
                       </tr>
                     ))}
@@ -4474,11 +5177,15 @@ function ImportModal({
               </div>
             </>
           )}
-          {error && <div className="alert error section-gap">{error}</div>}
+          {error && (
+            <div role="alert" className="alert error section-gap">
+              {error}
+            </div>
+          )}
         </div>
         <div className="modal-actions">
           <button className="btn" onClick={onClose}>
-            关闭
+            {T("关闭", "Close")}
           </button>
           <button
             className="btn primary"
@@ -4493,7 +5200,7 @@ function ImportModal({
               try {
                 await api("imports/" + preview.id + "/commit", {});
                 setPreview({ ...preview, status: "committed" });
-                await onDone();
+                await onDone(preview.count);
               } catch (e) {
                 setError((e as Error).message);
               } finally {
@@ -4501,7 +5208,7 @@ function ImportModal({
               }
             }}
           >
-            确认导入
+            {T("确认导入", "Confirm import")}
           </button>
         </div>
       </section>

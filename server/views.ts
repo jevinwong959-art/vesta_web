@@ -82,6 +82,11 @@ export async function detailView(u: User, kind: string, id: string) {
                 )[a.action] || a.action,
               actorName: names[a.actor] || a.actor,
             }));
+    const accountOwner =
+      u.role !== "customer" && ["orders", "quotes"].includes(kind)
+        ? row.customerSnapshot?.owner ||
+          (await db.get("customers", row.customer))?.owner
+        : undefined;
     return {
       ...row,
       payments,
@@ -90,7 +95,7 @@ export async function detailView(u: User, kind: string, id: string) {
       ),
       ...(u.role !== "customer"
         ? {
-            ownerName: names[row.createdBy],
+            ownerName: names[accountOwner] || names[row.createdBy],
             approvalLog: row.approvalLog?.map((a: any) => ({
               ...a,
               actorName: names[a.actor] || a.actor,
@@ -107,6 +112,8 @@ export async function searchView(u: User, query: string) {
   const q = query.trim().toLowerCase().slice(0, 200);
   if (!q) return [];
   const results = [];
+  const customers = await listData(u, "customers");
+  const accounts = new Map(customers.map((c) => [c.id, c]));
   const ships = await listData(u, "shipments");
   const access = await read((db) => rights(db, u));
   const finance = access.finance
@@ -117,11 +124,16 @@ export async function searchView(u: User, query: string) {
   for (const kind of [
     "customers",
     "products",
+    "inquiries",
     "quotes",
     "orders",
     ...finance,
   ]) {
-    for (const row of await listData(u, kind)) {
+    for (const row of kind === "customers"
+      ? customers
+      : await listData(u, kind)) {
+      const account =
+        kind === "inquiries" ? accounts.get(row.customer) : undefined;
       if (
         [
           row.id,
@@ -139,6 +151,9 @@ export async function searchView(u: User, query: string) {
           row.poNumber,
           row.invoiceNumber,
           row.spec,
+          row.inquiry,
+          account?.name,
+          account?.en,
           row.contact,
           row.email,
           row.customerSnapshot?.name,
@@ -159,6 +174,7 @@ export async function searchView(u: User, query: string) {
             row.company ||
             row.forwarder ||
             row.sku ||
+            account?.name ||
             row.customerSnapshot?.name ||
             row.contact ||
             "",

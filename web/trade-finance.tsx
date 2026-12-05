@@ -798,47 +798,62 @@ export function Finance({
                   </p>
                 ))}
               {tab === "freights" && (
-                <dl className="finance-detail-grid">
+                <>
                   {[
-                    [
-                      T("船公司 / 提单", "Carrier / B/L"),
-                      [r.carrier, r.blNo].filter(Boolean).join(" · "),
-                    ],
-                    [
-                      T("航线", "Route"),
-                      [r.origin, r.destination].filter(Boolean).join(" → "),
-                    ],
-                    [T("起运 / 到港", "ETD / ETA"), r.etd + " → " + r.eta],
-                    [T("负责人", "Assignee"), staffName(r.handler)],
-                    [
-                      T("柜型 / 柜号", "Container / number"),
-                      [r.container, r.containerNumber]
-                        .filter(Boolean)
-                        .join(" · "),
-                    ],
-                    [T("货代发票号", "Forwarder invoice"), r.invoice],
-                    [T("备注", "Notes"), r.notes],
-                    ...(r.charges
-                      ? Object.entries(chargeLabels).map(([k, v]) => [
-                          v,
-                          r.currency + " " + Number(r.charges[k]).toFixed(2),
-                        ])
-                      : [
-                          [
-                            T(
-                              "历史总价（未拆分）",
-                              "Historical unitemized total",
-                            ),
-                            r.currency + " " + Number(r.amount).toFixed(2),
+                    {
+                      title: T("运输资料", "Voyage details"),
+                      fields: [
+                        [
+                          T("船公司 / 提单", "Carrier / B/L"),
+                          [r.carrier, r.blNo].filter(Boolean).join(" · "),
+                        ],
+                        [
+                          T("航线", "Route"),
+                          [r.origin, r.destination].filter(Boolean).join(" → "),
+                        ],
+                        [T("起运 / 到港", "ETD / ETA"), r.etd + " → " + r.eta],
+                        [T("负责人", "Assignee"), staffName(r.handler)],
+                        [
+                          T("柜型 / 柜号", "Container / number"),
+                          [r.container, r.containerNumber]
+                            .filter(Boolean)
+                            .join(" · "),
+                        ],
+                        [T("货代发票号", "Forwarder invoice"), r.invoice],
+                        [T("备注", "Notes"), r.notes],
+                      ],
+                    },
+                    {
+                      title: T("费用明细", "Charge breakdown"),
+                      fields: r.charges
+                        ? Object.entries(chargeLabels).map(([k, v]) => [
+                            v,
+                            r.currency + " " + Number(r.charges[k]).toFixed(2),
+                          ])
+                        : [
+                            [
+                              T(
+                                "历史总价（未拆分）",
+                                "Historical unitemized total",
+                              ),
+                              r.currency + " " + Number(r.amount).toFixed(2),
+                            ],
                           ],
-                        ]),
-                  ].map(([label, value]) => (
-                    <div key={label}>
-                      <dt>{label}</dt>
-                      <dd>{value || "—"}</dd>
-                    </div>
+                    },
+                  ].map((group) => (
+                    <section key={group.title}>
+                      <h3>{group.title}</h3>
+                      <dl className="finance-detail-grid">
+                        {group.fields.map(([label, value]) => (
+                          <div key={label}>
+                            <dt>{label}</dt>
+                            <dd>{value || "—"}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </section>
                   ))}
-                </dl>
+                </>
               )}
               {tab === "freights" && !r.approvedBy && user.role === "owner" && (
                 <div className="trade-preview">
@@ -879,6 +894,7 @@ export function Finance({
               )}
               {tab === "freights" && (
                 <>
+                  <h3>{T("付款记录", "Payments")}</h3>
                   {(data.freightPayments || [])
                     .filter((p) =>
                       p.allocations?.some((a: Entry) => a.id === r.id),
