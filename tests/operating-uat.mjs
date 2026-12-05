@@ -827,21 +827,27 @@ test(
       await verifySupplierAdvance(owner, root);
       await nav(owner, "经营总览");
       await nav(owner, "账号与权限");
+      await owner.getByRole("tab", { name: "角色说明" }).click();
+      await owner.getByRole("heading", { name: "角色与数据范围" }).waitFor();
+      await owner.getByRole("tab", { name: "系统状态" }).click();
+      await owner.getByRole("heading", { name: "运行与维护" }).waitFor();
+      await owner.getByRole("tab", { name: "成员管理" }).click();
       for (const [username, role] of [
         ["seller", "sales"],
         ["supervisor", "manager"],
       ]) {
-        await button(owner, "+ 创建账号").click();
+        await button(owner, "创建账号").click();
+        const createAccount = owner.getByRole("dialog", { name: "创建账号" });
         for (const [field, v] of [
           ["登录账号", username],
           ["显示姓名", username],
           ["账号邮箱", username + "@fixture.example"],
           ["初始密码", password],
         ])
-          await owner.getByLabel(new RegExp(field)).fill(v);
-        await owner.getByLabel(/^角色/).selectOption(role);
+          await createAccount.getByLabel(new RegExp(field)).fill(v);
+        await createAccount.getByLabel(/^角色/).selectOption(role);
         if (username === "supervisor") {
-          const accountName = owner.getByLabel(/^登录账号/);
+          const accountName = createAccount.getByLabel(/^登录账号/);
           await accountName.fill("seller");
           await owner
             .getByRole("button", { name: "确认保存 / Save", exact: true })
@@ -861,6 +867,7 @@ test(
         .filter({ hasText: "seller" });
       const previousSeller = await page();
       await login(previousSeller, "seller");
+      await button(sellerRecord, "更多操作").click();
       await button(sellerRecord, "重置密码").click();
       const adminReset = owner.getByRole("dialog", { name: "重置密码" });
       await owner.waitForFunction(
@@ -891,6 +898,15 @@ test(
         401,
       );
       await previousSeller.context().close();
+      await button(sellerRecord, "更多操作").click();
+      await button(sellerRecord, "停用并撤销登录").click();
+      const disableAccount = owner.getByRole("dialog", { name: "停用账号" });
+      await disableAccount.getByText(/seller/).waitFor();
+      await button(disableAccount, "确认停用").click();
+      await sellerRecord.getByText("已停用", { exact: true }).waitFor();
+      await button(sellerRecord, "更多操作").click();
+      await button(sellerRecord, "启用").click();
+      await sellerRecord.getByText("已启用", { exact: true }).waitFor();
       const employee = owner
         .locator(".access-member")
         .filter({ hasText: "supervisor" });

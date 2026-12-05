@@ -8,6 +8,7 @@ import FormModal from "./form-loader";
 import { Login } from "./login";
 import { ChangePasswordDialog } from "./change-password";
 import { AccountMenu } from "./account-menu";
+import { AccountSettings } from "./account-settings";
 import type { Form, Field } from "./form-types";
 import {
   TodayRate,
@@ -142,7 +143,6 @@ const pageDescriptions: Record<string, string> = {
   notifications: "客户维护、报价审批、订单交付与尾款提醒；已读不等于完成跟进。",
   mails: "查看提醒、账号邮件、投递结果与重试状态。",
   audits: "追溯每次业务操作的时间、操作者和关联对象。",
-  settings: "管理、经理、销售、客户四类角色，各司其职，独立审批。",
 };
 const englishDescriptions: Record<string, string> = {
   dashboard:
@@ -156,7 +156,6 @@ const englishDescriptions: Record<string, string> = {
     "Verify payment leads and reconcile allocations in the original currency.",
   inventory: "Review stock on hand, reservations, adjustments and movements.",
   contracts: "Find contract versions and signatures by order.",
-  settings: "Review account roles, responsibilities and data access.",
   mails: "Check delivery status and investigate failed notifications.",
   audits: "Trace business actions by date, actor and record.",
 };
@@ -2213,7 +2212,9 @@ function Session({ end }: { end: () => void }) {
               className={
                 page === "dashboard"
                   ? "page-heading overview-heading"
-                  : "page-heading"
+                  : page === "settings"
+                    ? "page-heading accounts-heading"
+                    : "page-heading"
               }
             >
               <div>
@@ -2255,11 +2256,12 @@ function Session({ end }: { end: () => void }) {
                       },
                     }),
                   )}
-                {page === "settings" &&
-                  user.role === "owner" &&
-                  btn(
-                    T("+ 创建账号", "+ Create account"),
-                    () =>
+                {page === "settings" && user.role === "owner" && (
+                  <button
+                    type="button"
+                    className="btn primary"
+                    disabled={busy}
+                    onClick={() =>
                       setForm({
                         title: T("创建账号", "Create account"),
                         fields: [
@@ -2335,9 +2337,13 @@ function Session({ end }: { end: () => void }) {
                           setNotice(T("账号已创建", "Account created"));
                           return r;
                         },
-                      }),
-                    true,
-                  )}
+                      })
+                    }
+                  >
+                    <Plus size={16} aria-hidden="true" />
+                    {T("创建账号", "Create account")}
+                  </button>
+                )}
                 {portal &&
                   page === "profile" &&
                   btn(T("修改联系资料", "Edit contact details"), () => {
@@ -3605,7 +3611,13 @@ function Session({ end }: { end: () => void }) {
           {["settings", "rules"].includes(page) && allowed(page) && (
             <>
               {page === "settings" && (
-                <>
+                <AccountSettings
+                  owner={user.role === "owner"}
+                  connected={connected}
+                  en={en}
+                  settings={rows("settings")}
+                  t={T}
+                >
                   {user.role === "owner" &&
                     (pageData ? (
                       <TradeLanguage.Provider value={T}>
@@ -3656,63 +3668,7 @@ function Session({ end }: { end: () => void }) {
                     ) : (
                       tradeFeedback
                     ))}
-                  <section className="card">
-                    <div className="card-head">
-                      <h3>四类角色与职责</h3>
-                    </div>
-                    {table(
-                      ["角色", "主要职责", "数据与限制"],
-                      [
-                        [
-                          "管理",
-                          "成本、风险审批、回款核实/冲正、汇率、账号",
-                          "全量业务；禁止自批",
-                        ],
-                        [
-                          "经理",
-                          "团队客户、报价审批、生产、发货、签收",
-                          "本团队负责客户及关联业务；不能查看成本或核实回款",
-                        ],
-                        [
-                          "销售",
-                          "客户维护、询价、报价、订单与回款线索",
-                          "仅本人客户；不能审批、核款或扣减库存",
-                        ],
-                        [
-                          "客户",
-                          "询价、确认报价、查询订单和合同",
-                          "仅所属公司；无内部备注和成本",
-                        ],
-                      ],
-                    )}
-                  </section>
-                </>
-              )}
-              {user.role === "owner" && page === "settings" && (
-                <section className="card">
-                  <h3>{T("系统状态", "System status")}</h3>
-                  <p>
-                    {connected
-                      ? T("数据库已连接", "Database connected")
-                      : T("连接失败", "Connection unavailable")}
-                  </p>
-                  <h3>{T("最近备份", "Latest backup")}</h3>
-                  <p>
-                    {rows("settings").find((s) => s.id === "backup-status")
-                      ?.error ||
-                      rows("settings").find((s) => s.id === "backup-status")
-                        ?.at ||
-                      "尚无备份记录"}
-                  </p>
-                  <h3>迁移待核对</h3>
-                  {table(
-                    ["单据", "需核对内容"],
-                    (
-                      rows("settings").find((s) => s.id === "migration-review")
-                        ?.issues || []
-                    ).map((i: any) => [i.id, i.reason]),
-                  )}
-                </section>
+                </AccountSettings>
               )}
               {page === "rules" && (
                 <section className="card section-gap">

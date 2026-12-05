@@ -1,0 +1,189 @@
+.workspace .page-heading.accounts-heading {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 18px;
+}
+.accounts-heading h1 {
+  margin: 0;
+}
+.accounts-heading .heading-actions {
+  width: auto;
+}
+.accounts-workspace {
+  display: grid;
+  gap: 18px;
+  min-width: 0;
+}
+.access-sections {
+  display: flex;
+  gap: 20px;
+  border-bottom: 1px solid var(--line);
+}
+.access-sections button {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 0 3px 12px;
+  min-height: 42px;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+  font: inherit;
+  font-weight: 600;
+  cursor: pointer;
+}
+.access-sections button:hover,
+.access-sections button[aria-selected="true"] {
+  color: var(--accent);
+}
+.access-sections button[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 3px;
+  border-radius: 2px 2px 0 0;
+  background: currentColor;
+}
+.accounts-workspace > [role="tabpanel"] {
+  min-width: 0;
+}
+.access-reference {
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+.access-reference h2 {
+  margin: 0;
+  padding: 19px 22px;
+  font-size: 18px;
+  line-height: 1.45;
+}
+.access-role-head,
+.access-role-row {
+  display: grid;
+  grid-template-columns: minmax(110px, 0.65fr) 1.4fr 1.35fr;
+  gap: 26px;
+  padding-inline: 22px;
+  align-items: start;
+}
+.access-role-head {
+  padding-block: 9px;
+  background: var(--surface-soft);
+  color: var(--muted);
+  font-size: var(--text-meta);
+  font-weight: 600;
+}
+.access-role-row {
+  border-top: 1px solid var(--line);
+  padding-block: 18px;
+}
+.access-role-row h3 {
+  margin: 0;
+  font-size: 15px;
+}
+.access-role-row p {
+  margin: 0;
+  line-height: 1.6;
+}
+.access-role-row small,
+.access-role-row p:last-child {
+  color: var(--muted);
+}
+.access-role-row p b {
+  display: none;
+}
+.access-system dl {
+  margin: 0;
+}
+.access-system dl > div {
+  display: grid;
+  grid-template-columns: minmax(150px, 26%) 1fr;
+  gap: 16px;
+  align-items: baseline;
+  padding: 17px 22px;
+  border-top: 1px solid var(--line);
+}
+.access-system dt {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+}
+.access-system dt svg {
+  width: 16px;
+  height: 16px;
+  color: var(--muted);
+}
+.access-system dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  color: var(--muted);
+}
+.access-system ul {
+  margin: 0;
+  padding-inline-start: 1.2em;
+}
+.access-connection {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+.access-connection::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.access-connection.connected {
+  color: var(--status-success-ink);
+}
+.access-connection.unavailable {
+  color: var(--status-error-ink);
+}
+@media (max-width: 700px) {
+  .access-reference h2 {
+    padding: 16px;
+  }
+  .access-role-head {
+    display: none;
+  }
+  .access-role-row {
+    grid-template-columns: 1fr;
+    gap: 7px;
+    padding: 14px 16px;
+  }
+  .access-role-row header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .access-role-row p b {
+    display: block;
+    color: var(--muted);
+    font-size: var(--text-meta);
+    font-weight: 600;
+  }
+  .access-system dl > div {
+    grid-template-columns: 1fr;
+    gap: 5px;
+    padding: 14px 16px;
+  }
+}
+@media (max-width: 420px) {
+  .access-sections {
+    gap: 9px;
+  }
+  .access-sections button {
+    flex: 1;
+    gap: 5px;
+    font-size: 13px;
+  }
+}
