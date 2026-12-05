@@ -163,6 +163,7 @@ const portalTitles: Record<string, [string, string]> = {
   notifications: ["消息中心", "Notifications"],
   profile: ["公司资料", "Company profile"],
 };
+import { Pricing, Identifiers } from "./trade-forms";
 const navigation = [
   ["dashboard", "经营总览", "Overview", LayoutDashboard],
   ["customers", "客户与跟进", "Customers", Users],
@@ -2322,6 +2323,8 @@ function Session({ end }: { end: () => void }) {
               )}
             </section>
           )}
+          {page === "quotes" && user.role==="owner" && <Pricing quotes={rows("quotes")} run={run}/>}
+          {page === "orders" && !portal && <Identifiers orders={rows("orders")} run={run}/>}
           {page === "quotes" && (
             <section className="card">
               {table(

@@ -112,7 +112,7 @@ export async function searchView(u: User, query: string) {
           row.id,
           row.name,
           row.en,
-          row.sku,
+          row.sku, row.piNumber, row.poNumber, row.invoiceNumber,
           row.spec,
           row.contact,
           row.email,
@@ -165,7 +165,7 @@ export function businessExport(kind: string, rows: any[]) {
       ["币种", (r) => r.currency],
     ],
     orders: [
-      ["订单", (r) => r.id],
+      ["订单", (r) => r.id], ["PI",r=>r.piNumber], ["PO",r=>r.poNumber], ["发票号",r=>r.invoiceNumber],
       ["客户", (r) => r.customerSnapshot?.name || r.customer],
       ["确认日期", (r) => r.confirmedAt || r.createdAt],
       ["币种", (r) => r.currency],

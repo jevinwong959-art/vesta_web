@@ -341,6 +341,14 @@ class Api {
   @Get("search") async search(@Query("q") q: string, @Req() req: Request) {
     return searchView(await authenticate(req.cookies.vesta_session), q || "");
   }
+  @Get("quotes/:id/pricing/:product") async internalPricing(@Param("id") id:string,@Param("product") product:string,@Req() req:Request,@Res() res:Response){
+    const u=await authenticate(req.cookies.vesta_session); allow(u,["owner"]);
+    const q=(await listData(u,"quotes")).find(r=>r.id===id);
+    const saved=q?.containerPricing?.[product];
+    if(!saved?.price || !q) throw new BadRequestException("未保存此行核价");
+    const { exportQuoteExcel }=await import("./container-excel");
+    res.attachment("Internal-Pricing.xlsx").send(await exportQuoteExcel({reference:q.id,customer:q.customerSnapshot.name,validThrough:q.valid,terms:q.terms},saved.settings,saved.margin,[saved]));
+  }
   @Get("quotes/:id/items.csv") async quoteItems(
     @Param("id") id: string,
     @Req() req: Request,

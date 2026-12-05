@@ -3470,3 +3470,5 @@
 @media print {
   .site-registration { display: none; }
 }
+
+.trade-panel,.trade-form{padding:1rem;margin-block:.75rem}.trade-panel summary{cursor:pointer;font-weight:650}.trade-fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr));gap:.7rem;margin-block:.8rem}.trade-fields label{display:grid;gap:.25rem}.trade-panel input,.trade-panel select,.trade-fields input,.trade-fields select{min-width:0;max-width:100%;padding:.45rem;border:1px solid #bec7c4;border-radius:4px}.trade-form [role]{margin-inline:.65rem}
