@@ -359,12 +359,20 @@ export function Finance({
             </p>
             {tab === "freights" && !r.approvedBy && user.role === "owner" && (
               <div className="trade-preview">
-                <p>
-                  {r.forwarder} · {r.workNo} ·{" "}
-                  <strong>
-                    {r.currency} {Number(r.amount).toFixed(2)}
-                  </strong>
-                </p>
+                <dl className="trade-decision">
+                  <div className="trade-decision-primary">
+                    <dt>{T("待锁定海运费", "Freight charge to lock")}</dt>
+                    <dd>
+                      {r.currency} {Number(r.amount).toFixed(2)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>{T("货代 / 工作号", "Forwarder / job number")}</dt>
+                    <dd>
+                      {r.forwarder} · {r.workNo}
+                    </dd>
+                  </div>
+                </dl>
                 <p>
                   {T(
                     "确认后航次与费用将锁定，随后可分次登记付款。",
@@ -507,6 +515,19 @@ function Remittance({
             key: "part" + i,
             label: T("分摊金额 ", "Allocation amount ") + (i + 1),
             type: "number",
+            hint: (values) => {
+              const bill = eligible.find((b) => b.id === values["bill" + i]);
+              return (
+                bill && (
+                  <>
+                    {T("账单待付", "Bill outstanding")}{" "}
+                    <strong>
+                      {bill.currency} {balance(bill).toFixed(2)}
+                    </strong>
+                  </>
+                )
+              );
+            },
           },
         ]),
       ]}
@@ -515,6 +536,7 @@ function Remittance({
           (n, i) => n + Math.round(Number(v["part" + i] || 0) * 100),
           0,
         );
+        const remaining = Math.round(Number(v.amount) * 100) - allocated;
         return (
           <div className="trade-preview" aria-live="polite">
             {!unpaid.length ? (
@@ -542,17 +564,20 @@ function Remittance({
               )
             )}
             {scope.currency && v.amount && (
-              <p>
-                {T("已分摊", "Allocated")} {scope.currency}{" "}
-                {(allocated / 100).toFixed(2)} · {T("未分配", "Unallocated")}{" "}
-                <strong>
-                  {scope.currency}{" "}
-                  {(
-                    (Math.round(Number(v.amount) * 100) - allocated) /
-                    100
-                  ).toFixed(2)}
-                </strong>
-              </p>
+              <dl className="trade-decision">
+                <div className="trade-decision-primary">
+                  <dt>{T("未分配", "Unallocated")}</dt>
+                  <dd className={remaining < 0 ? "trade-negative" : undefined}>
+                    {scope.currency} {(remaining / 100).toFixed(2)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>{T("已分摊", "Allocated")}</dt>
+                  <dd>
+                    {scope.currency} {(allocated / 100).toFixed(2)}
+                  </dd>
+                </div>
+              </dl>
             )}
           </div>
         );

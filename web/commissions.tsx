@@ -148,18 +148,25 @@ export function Commissions({
                     const amounts = classification(r, v.category);
                     return (
                       <div className="trade-preview" aria-live="polite">
+                        <dl className="trade-decision">
+                          <div className="trade-decision-primary">
+                            <dt>{T("锁定费率", "Rate to lock")}</dt>
+                            <dd>{amounts.rate}%</dd>
+                          </div>
+                          <div>
+                            <dt>{T("当前可发", "Currently payable")}</dt>
+                            <dd>
+                              {r.currency} {amounts.payable.toFixed(2)}
+                            </dd>
+                          </div>
+                          <div>
+                            <dt>{T("总提成", "Total commission")}</dt>
+                            <dd>
+                              {r.currency} {amounts.due.toFixed(2)}
+                            </dd>
+                          </div>
+                        </dl>
                         <p>
-                          {T("锁定费率", "Rate to lock")}{" "}
-                          <strong>{amounts.rate}%</strong> ·{" "}
-                          {T("总提成", "Total commission")} {r.currency}{" "}
-                          {amounts.due.toFixed(2)}
-                        </p>
-                        <p>
-                          {T("当前可发", "Currently payable")}{" "}
-                          <strong>
-                            {r.currency} {amounts.payable.toFixed(2)}
-                          </strong>{" "}
-                          ·{" "}
                           {T(
                             "确认后类别与费率将锁定。",
                             "Confirmation locks the category and rate.",

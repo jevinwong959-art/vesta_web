@@ -3543,6 +3543,83 @@
 .trade-preview p {
   margin-block: 0.2rem;
 }
+.trade-balance-hint:not(:empty) {
+  display: block;
+  margin-block-start: 0.3rem;
+  color: var(--muted);
+  font-size: var(--text-ui);
+  font-variant-numeric: tabular-nums;
+}
+.trade-balance-hint strong {
+  color: var(--ink);
+}
+.trade-decision {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.75rem 2rem;
+  margin: 0;
+  padding-block: 0.5rem;
+}
+.trade-decision > div {
+  min-width: 0;
+}
+.trade-decision dt {
+  color: var(--muted);
+  font-size: var(--text-ui);
+}
+.trade-decision dd {
+  margin: 0.15rem 0 0;
+  color: var(--ink);
+  font-weight: 650;
+}
+.trade-decision-primary dd,
+.quote-comparison strong {
+  color: var(--accent);
+  font-size: 24px;
+  font-weight: 650;
+  line-height: 1.2;
+}
+.trade-decision-primary .trade-negative {
+  color: var(--status-error-ink);
+}
+.trade-preview .quote-comparison {
+  table-layout: fixed;
+  width: 100%;
+  max-width: 48rem;
+  white-space: normal;
+  margin-block: 0.25rem 0.8rem;
+}
+.quote-comparison :is(th, td) {
+  background: transparent;
+  border: 0;
+  padding: 0.4rem 0.6rem;
+  color: var(--ink);
+  font-size: 1rem;
+  text-align: end;
+  vertical-align: baseline;
+}
+.quote-comparison th:first-child {
+  text-align: start;
+  padding-inline-start: 0;
+}
+.quote-comparison thead th {
+  font-size: var(--text-ui);
+  color: var(--muted);
+  border-block-end: 1px solid var(--line);
+}
+.quote-comparison tr > :last-child {
+  background: var(--accent-soft);
+  font-weight: 650;
+}
+@media (max-width: 480px) {
+  .trade-decision-primary {
+    flex-basis: 100%;
+  }
+  .quote-comparison strong {
+    font-size: 18px;
+  }
+}
 .trade-views {
   padding-block-end: 0.75rem;
   border-block-end: 1px solid var(--line);

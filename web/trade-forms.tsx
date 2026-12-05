@@ -16,6 +16,7 @@ export type Field = {
   choices?: [string, string][];
   type?: string;
   optional?: boolean;
+  hint?: (values: Entry) => React.ReactNode;
 };
 export function TradeForm({
   title,
@@ -129,7 +130,11 @@ export function TradeForm({
                   name={f.key}
                   aria-invalid={error?.field === f.key || undefined}
                   aria-describedby={
-                    error?.field === f.key ? feedbackId : undefined
+                    error?.field === f.key
+                      ? feedbackId
+                      : f.hint
+                        ? feedbackId + f.key
+                        : undefined
                   }
                   type={f.type || "text"}
                   step={f.type === "number" ? "any" : undefined}
@@ -138,6 +143,11 @@ export function TradeForm({
                 />
               )}
             </label>
+            {f.hint && (
+              <span className="trade-balance-hint" id={feedbackId + f.key}>
+                {current && f.hint(current)}
+              </span>
+            )}
             {error?.field === f.key && feedback}
           </div>
         ))}
@@ -305,6 +315,36 @@ export function Pricing({ quotes, run }: { quotes: Entry[]; run: Execute }) {
                 const result = estimate(v);
                 return (
                   <div className="trade-preview" aria-live="polite">
+                    {result && (
+                      <table
+                        className="quote-comparison"
+                        aria-label={T("报价变更", "Quote comparison")}
+                      >
+                        <thead>
+                          <tr>
+                            <th scope="col">{entry.q.currency}</th>
+                            <th scope="col">{T("当前", "Current")}</th>
+                            <th scope="col">{T("采用后", "After applying")}</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          <tr>
+                            <th scope="row">
+                              {T("报价单价", "Unit price")} / {entry.i.unit}
+                            </th>
+                            <td>{Number(entry.i.price).toFixed(2)}</td>
+                            <td>{result.unitPrice.toFixed(2)}</td>
+                          </tr>
+                          <tr>
+                            <th scope="row">{T("报价行总额", "Line total")}</th>
+                            <td>{(entry.i.price * entry.i.qty).toFixed(2)}</td>
+                            <td>
+                              <strong>{result.lineTotal.toFixed(2)}</strong>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    )}
                     <p>
                       {T("报价数量", "Quoted quantity")} {entry.i.qty}{" "}
                       {entry.i.unit} · {T("箱数", "Cartons")}{" "}
@@ -324,38 +364,23 @@ export function Pricing({ quotes, run }: { quotes: Entry[]; run: Execute }) {
                       </p>
                     )}
                     {result && (
-                      <>
-                        <p>
-                          {T("理论装柜 ", "Estimated capacity ")}
-                          {result.price.cartons.toFixed(2)}
-                          {T(" 箱 ·", " cartons ·")}{" "}
-                          {result.price.cbm.toFixed(3)}
-                          {T(
-                            " m³ · 每箱成本 USD",
-                            " m³ · Cost per carton USD",
-                          )}{" "}
-                          {result.price.landed.toFixed(2)}
-                          {T(
-                            " · 客户箱价 USD",
-                            " · Customer price per carton USD",
-                          )}{" "}
-                          {result.price.customerUnit}
-                          {T(" · 箱价合计 USD ", " · Carton subtotal USD ")}
-                          {result.price.customerTotal}
-                        </p>
-                        <p>
-                          {T("报价单价", "Quote unit price")} (
-                          {entry.q.currency}/{entry.i.unit}) ·{" "}
-                          {Number(entry.i.price).toFixed(2)} →{" "}
-                          <strong>{result.unitPrice.toFixed(2)}</strong>
-                        </p>
-                        <p>
-                          {T("报价行总额", "Quote line total")} (
-                          {entry.q.currency}) ·{" "}
-                          {(entry.i.price * entry.i.qty).toFixed(2)} →{" "}
-                          <strong>{result.lineTotal.toFixed(2)}</strong>
-                        </p>
-                      </>
+                      <p>
+                        {T("理论装柜 ", "Estimated capacity ")}
+                        {result.price.cartons.toFixed(2)}
+                        {T(" 箱 ·", " cartons ·")} {result.price.cbm.toFixed(3)}
+                        {T(
+                          " m³ · 每箱成本 USD",
+                          " m³ · Cost per carton USD",
+                        )}{" "}
+                        {result.price.landed.toFixed(2)}
+                        {T(
+                          " · 客户箱价 USD",
+                          " · Customer price per carton USD",
+                        )}{" "}
+                        {result.price.customerUnit}
+                        {T(" · 箱价合计 USD ", " · Carton subtotal USD ")}
+                        {result.price.customerTotal}
+                      </p>
                     )}
                   </div>
                 );
