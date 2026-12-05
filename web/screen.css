@@ -3694,3 +3694,205 @@
     font-size: 16px;
   }
 }
+
+.commission-rollup {
+  width: 100%;
+  min-width: 0;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.commission-rollup th,
+.commission-rollup td {
+  font-size: var(--text-ui);
+  color: var(--ink);
+}
+.commission-rollup tbody th {
+  background: transparent;
+  font-weight: 650;
+}
+.commission-rollup td:nth-child(2),
+.commission-rollup thead th:nth-child(2) {
+  background: var(--accent-soft);
+}
+.commission-rollup caption,
+.ledger-heading h2 {
+  text-align: start;
+  font-size: 1.12rem;
+  font-weight: 700;
+  margin: 0;
+}
+.commission-rollup caption {
+  padding-block: 0 0.75rem;
+}
+.commission-rollup :is(th, td) {
+  padding: 0.55rem 0.7rem;
+  text-align: start;
+  white-space: normal;
+  border-bottom: 1px solid var(--line);
+}
+.commission-rollup thead th {
+  color: var(--muted);
+  font-weight: 500;
+  background: var(--surface-soft);
+}
+.commission-rollup th:first-child {
+  text-align: start;
+}
+.payable-value {
+  color: var(--accent);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+}
+.commission-rollup .payable-value {
+  font-size: 1.45rem;
+}
+.ledger-heading,
+.ledger-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+}
+.ledger-actions {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.ledger-heading {
+  margin-block: 1.75rem 0.65rem;
+}
+.ledger-selection {
+  justify-content: flex-start;
+  padding: 0.6rem;
+  background: var(--accent-soft);
+}
+.ledger-export {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  flex-wrap: wrap;
+  border: 1px solid var(--line);
+  min-width: 0;
+}
+.ledger-export label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+.ledger-warning {
+  color: var(--status-warning-ink);
+}
+.commission-record,
+.payable-record {
+  border-top: 1px solid var(--line);
+  padding: 0.8rem 0;
+}
+.commission-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(
+      0,
+      0.65fr
+    ) minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.commission-line > div {
+  display: grid;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.commission-line small {
+  color: var(--muted);
+  font-size: var(--text-meta);
+}
+.ledger-link {
+  width: fit-content;
+  max-width: 100%;
+  text-align: start;
+  background: none;
+  border: 0;
+  padding: 0.2rem 0;
+  color: var(--accent);
+  text-decoration: underline;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.commission-detail {
+  background: var(--surface-soft);
+  padding: 0.7rem 1rem;
+  margin-block-start: 0.7rem;
+}
+.payable-record {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+.payable-record > input {
+  margin-block-start: 1rem;
+  flex: none;
+}
+.payable-record > details {
+  flex: 1;
+  min-width: 0;
+}
+.ledger-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem 1.2rem;
+  margin-block-start: 0.4rem;
+  font-weight: 400;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.ledger-facts b {
+  color: var(--ink);
+}
+.trade-views .ledger-create {
+  margin-inline-start: auto;
+}
+@media (max-width: 760px) {
+  .commission-line {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.65rem;
+  }
+  .commission-line > .btn {
+    justify-self: start;
+  }
+  .commission-rollup :is(th, td) {
+    padding: 0.45rem 0.15rem;
+    overflow-wrap: anywhere;
+  }
+  .trade-views .ledger-create {
+    grid-column: 1/-1;
+    margin: 0;
+    justify-self: start;
+  }
+}
+
+@media (min-width: 980px) {
+  .payable-record .ledger-row {
+    display: inline-grid;
+    width: calc(100% - 1.7rem);
+    vertical-align: middle;
+    grid-template-columns: minmax(10rem, 1.4fr) minmax(0, 3fr);
+    align-items: center;
+    gap: 1rem;
+  }
+  .payable-record .ledger-facts {
+    display: grid;
+    margin: 0;
+    grid-template-columns: repeat(3, minmax(0, 1fr)) minmax(0, 1.2fr);
+    align-items: center;
+    gap: 0.65rem;
+  }
+  .supplier-record:not(:has(> input)) {
+    padding-inline-start: 1.7rem;
+  }
+}
+.trade-views + .trade-filters {
+  border-top: 0;
+  margin-top: 0;
+}

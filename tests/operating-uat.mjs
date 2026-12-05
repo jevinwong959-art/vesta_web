@@ -231,14 +231,14 @@ test(
       await login(owner, "director");
       await owner
         .locator("nav")
-        .getByRole("button", { name: "应付与海运费", exact: true })
+        .getByRole("button", { name: "供应商应付", exact: true })
         .waitFor();
       owner.off("request", captureTradeRequest);
       assert(overviewRequests.includes("/api/v1/data/tradeAccess"));
       assert(!overviewRequests.includes("/api/v1/trade/workspace"));
-      await nav(owner, "提成与销售报表");
+      await nav(owner, "销售提成");
       await owner
-        .getByText("当前可见范围内没有订单。订单建立后可按销售导出报表。")
+        .getByText("暂无可见订单。已有订单会自动列入提成明细。")
         .waitFor();
       assert.equal(await owner.locator(".trade-panel form").count(), 0);
       await nav(owner, "客户与跟进");
@@ -309,8 +309,8 @@ test(
       await quick.getByRole("button", { name: "确认提交" }).click();
       await quick.getByText("已保存", { exact: true }).waitFor();
       assert.equal(await taskCount(), 2);
-      await nav(owner, "应付与海运费");
-      await owner.getByText("当前视图暂无记录。").waitFor();
+      await nav(owner, "供应商应付");
+      await owner.getByText("还没有供应商账单。").waitFor();
       await owner.getByText("新增供应商账单", { exact: true }).click();
       const billForm = owner
         .locator("form.trade-form")
@@ -341,7 +341,7 @@ test(
       await billForm.getByRole("button", { name: "保存", exact: true }).click();
       await billForm.getByRole("status").waitFor();
       const financeSearch = owner.getByRole("searchbox", {
-        name: "查找账单或货代",
+        name: "搜索供应商或发票号",
       });
       await financeSearch.fill("NO-MATCH-610");
       await owner.getByText("没有符合筛选条件的记录。").waitFor();
@@ -353,21 +353,56 @@ test(
       await button(owner, "清除筛选").press("Enter");
       assert(await financeSearch.evaluate((e) => e === document.activeElement));
       await owner.getByText(/Fictional UAT Vendor.*FIXTURE-INV-580/).waitFor();
-      await button(owner, "汇款分摊").click();
-      await owner.getByText("新增汇款分摊", { exact: true }).click();
+      await billForm.getByLabel("发票号").fill("FIXTURE-INV-660");
+      await billForm.getByLabel("金额").fill("45");
+      await billForm.getByRole("button", { name: "保存", exact: true }).click();
+      await owner.getByLabel("选择账单 FIXTURE-INV-660").waitFor();
+      await button(owner, "收起表单").click();
+      await owner.getByLabel("选择账单 FIXTURE-INV-580").check();
+      await owner.getByLabel("选择账单 FIXTURE-INV-660").check();
+      if (process.env.VESTA_UI_CAPTURE)
+        await owner.screenshot({ path: join(root, "supplier.png") });
+      await button(owner, "登记汇款").click();
       const remit = owner
         .locator("form.trade-form")
         .filter({ has: owner.getByRole("heading", { name: "对外汇款" }) });
-      await remit.getByLabel("收款公司").selectOption("Fictional UAT Vendor");
+      assert.equal(
+        await remit.getByLabel("收款公司").inputValue(),
+        "Fictional UAT Vendor",
+      );
+      assert.equal(await remit.getByLabel("币种").inputValue(), "USD");
+      assert.deepEqual(
+        (
+          await remit
+            .locator('input[name^="part"]')
+            .evaluateAll((inputs) => inputs.map((i) => i.value))
+        ).sort(),
+        ["45.00", "80.00"],
+      );
+      assert.equal(
+        await remit.getByLabel("金额", { exact: true }).inputValue(),
+        "125.00",
+      );
       await remit.getByLabel("币种").selectOption("CNY");
       await remit.getByText("该收款方没有此币种的待付账单。").waitFor();
       await remit.getByLabel("币种").selectOption("USD");
-      await remit.getByLabel("分摊账单 1").selectOption({ index: 1 });
+      await remit.getByRole("button", { name: "移除末行" }).click();
+      const chosen = await remit
+        .getByLabel("分摊账单 1")
+        .locator("option")
+        .filter({ hasText: "FIXTURE-INV-580" })
+        .getAttribute("value");
+      await remit.getByLabel("分摊账单 1").selectOption(chosen);
       await remit.getByLabel("金额", { exact: true }).fill("100");
       await remit.getByLabel("分摊金额 1").fill("81");
       await remit.getByText("分摊金额超过此账单的待付余额。").waitFor();
       await remit.getByLabel("分摊金额 1").fill("60");
       await remit.getByText("USD 40.00", { exact: true }).waitFor();
+      await remit.getByLabel("付款参考号").fill("UAT-660-REMIT");
+      await remit.getByLabel("付款日期").fill("2026-02-01");
+      await remit.getByLabel("金额", { exact: true }).fill("60");
+      await remit.getByRole("button", { name: "保存", exact: true }).click();
+      await remit.getByRole("status").waitFor();
       await nav(owner, "数据中心");
       await owner.getByLabel("全局搜索").fill("FIXTURE-INV-580");
       await button(owner, "搜索").click();
@@ -376,7 +411,44 @@ test(
         .filter({ hasText: "FIXTURE-INV-580" })
         .getByRole("button", { name: "查看" })
         .click();
-      await owner.getByText(/未付 80.00/).waitFor();
+      await owner.getByText(/未付 20.00/).waitFor();
+      await nav(owner, "海运费");
+      await button(owner, "登记或编辑海运费").click();
+      const voyage = owner.locator("form.trade-form");
+      for (const [label, value] of [
+        ["货代", "Fixture Forwarder"],
+        ["工作号", "JOB-660"],
+        ["预计起运", "2026-02-01"],
+        ["预计到达", "2026-02-15"],
+        ["金额", "160"],
+      ])
+        await voyage.getByLabel(label, { exact: true }).fill(value);
+      await voyage.getByLabel("币种").selectOption("USD");
+      await voyage.getByRole("button", { name: "保存", exact: true }).click();
+      const freight = owner
+        .locator(".ocean-record")
+        .filter({ hasText: "JOB-660" });
+      await freight.locator("summary").first().click();
+      await freight.getByRole("button", { name: "确认并锁定海运费" }).click();
+      await freight.getByText("登记付款", { exact: true }).click();
+      for (const [ref, amt, balance] of [
+        ["SEA-660-1", "60", "100.00"],
+        ["SEA-660-2", "100", "0.00"],
+      ]) {
+        const pay = freight.locator("form.trade-form");
+        await pay.getByLabel("付款参考号").fill(ref);
+        await pay.getByLabel("付款日期").fill("2026-02-18");
+        await pay.getByLabel("金额", { exact: true }).fill(amt);
+        await pay.getByRole("button", { name: "保存", exact: true }).click();
+        await freight
+          .getByText("待付 USD " + balance, { exact: true })
+          .waitFor();
+        await freight.getByText(new RegExp(ref)).waitFor();
+      }
+      assert.equal(
+        await freight.getByText("登记付款", { exact: true }).count(),
+        0,
+      );
       await nav(owner, "经营总览");
       await nav(owner, "权限与设置");
       for (const [username, role] of [
@@ -606,6 +678,43 @@ test(
         await save(mgr);
       }
       await receipt("3360", "FICTION-BALANCE");
+      await nav(owner, "销售提成");
+      const ledger = owner.locator(".commission-record").first();
+      await ledger.getByRole("button", { name: "提成详情" }).click();
+      await ledger.getByLabel("订单类别").selectOption("custom");
+      await ledger.getByRole("button", { name: "确认并锁定费率" }).click();
+      await owner
+        .locator(".commission-rollup .payable-value")
+        .filter({ hasText: "240.00" })
+        .waitFor();
+      await refresh(sales);
+      await nav(sales, "销售提成");
+      await sales.locator(".commission-record .ledger-link").first().click();
+      await sales.getByRole("heading", { name: /订单详情/ }).waitFor();
+      await sales
+        .getByRole("button", { name: "关闭", exact: true })
+        .first()
+        .click();
+      if (process.env.VESTA_UI_CAPTURE)
+        await owner.screenshot({ path: join(root, "commissions.png") });
+      await button(owner, "导出 Excel").click();
+      await owner.locator(".ledger-export input").first().check();
+      assert.match(
+        await owner.locator(".ledger-export a").getAttribute("href"),
+        /sales-report\.xlsx\?sales=./,
+      );
+      await owner.setViewportSize({ width: 390, height: 844 });
+      assert(
+        await owner
+          .locator(".commission-line")
+          .first()
+          .evaluate(
+            (el) => el.getBoundingClientRect().right <= window.innerWidth,
+          ),
+      );
+      if (process.env.VESTA_UI_CAPTURE)
+        await owner.screenshot({ path: join(root, "commissions-390.png") });
+      await owner.setViewportSize({ width: 1440, height: 960 });
       await refresh(owner);
       await nav(owner, "合同档案");
       const contract = await PDFDocument.create();

@@ -70,6 +70,7 @@ export function Attachment({
   );
 }
 export function Finance({
+  ocean,
   target,
   data,
   run,
@@ -79,6 +80,7 @@ export function Finance({
   run: Execute;
   user: Entry;
   target: { kind: string; id: string } | null;
+  ocean: boolean;
 }) {
   const T = useTradeLanguage();
   const access = data.tradeAccess?.[0] || {},
@@ -86,11 +88,14 @@ export function Finance({
     [status, setStatus] = useState(""),
     [freightId, setFreight] = useState("");
   const [tab, setTab] = useState(
-    target?.kind || (access.finance ? "bills" : "freights"),
+    target?.kind || (ocean ? "freights" : "bills"),
   );
   const [approvalError, setApprovalError] = useState<TradeError | null>(null);
   const searchField = React.useRef<HTMLInputElement>(null);
   const finance = !!access.finance;
+  const [creating, setCreating] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [prefill, setPrefill] = useState<Entry[]>([]);
   const curr: Field = {
       key: "currency",
       label: T("币种", "Currency"),
@@ -109,9 +114,9 @@ export function Finance({
   };
   const names: Record<string, string> = {
     bills: T("供应商账单", "Supplier bills"),
-    remittances: T("汇款分摊", "Remittance allocations"),
+    remittances: T("汇款记录", "Remittances"),
     freights: T("海运费", "Ocean freight"),
-    freightPayments: T("海运付款", "Freight payments"),
+    freightPayments: T("付款记录", "Payments"),
   };
   const createLabels: Record<string, string> = {
     bills: T("新增供应商账单", "Add supplier bill"),
@@ -123,6 +128,36 @@ export function Finance({
     bills = data.bills || [],
     freights = data.freights || [],
     old = freights.find((f) => f.id === freightId);
+  const selectedBills = bills.filter(
+    (b) => selectedIds.includes(b.id) && b.amount > b.paid,
+  );
+  const searchLabels: Record<string, string> = {
+    bills: T("搜索供应商或发票号", "Search supplier or invoice"),
+    remittances: T(
+      "搜索收款方或付款参考号",
+      "Search payee or payment reference",
+    ),
+    freights: T(
+      "搜索货代、工作号或提单号",
+      "Search forwarder, job or bill of lading",
+    ),
+    freightPayments: T("搜索付款参考号", "Search payment reference"),
+  };
+  const emptyLabels: Record<string, string> = {
+    bills: T("还没有供应商账单。", "No supplier bills yet."),
+    remittances: T("还没有汇款记录。", "No remittances yet."),
+    freights: T("还没有海运费记录。", "No freight charges yet."),
+    freightPayments: T("还没有海运付款记录。", "No freight payments yet."),
+  };
+  const switchView = (next: string) => {
+    setTab(next);
+    setStatus("");
+    setQuery("");
+    setApprovalError(null);
+    setCreating(false);
+    setPrefill([]);
+    setSelectedIds([]);
+  };
   const paymentState = (r: Entry) =>
     r.paid === undefined
       ? ""
@@ -172,7 +207,7 @@ export function Finance({
         aria-label={T("财务视图", "Finance views")}
       >
         {Object.entries(names)
-          .filter(([k]) => finance || k.startsWith("freight"))
+          .filter(([k]) => ocean === k.startsWith("freight"))
           .map(([k, n]) => (
             <button
               aria-pressed={tab === k}
@@ -180,22 +215,30 @@ export function Finance({
               key={k}
               onClick={() => {
                 if (k === tab) return;
-                setTab(k);
-                setQuery("");
-                setStatus("");
-                setApprovalError(null);
+                switchView(k);
               }}
             >
               {n}
             </button>
           ))}
+        {(finance || tab === "freights") && (
+          <button
+            className="btn primary ledger-create"
+            aria-expanded={creating}
+            onClick={() => {
+              setPrefill([]);
+              setCreating(!creating);
+            }}
+          >
+            {creating ? T("收起表单", "Close form") : createLabels[tab]}
+          </button>
+        )}
       </div>
-      {(finance || tab !== "freightPayments") && (
-        <details
+      {creating && (finance || tab !== "freightPayments") && (
+        <div
           key={tab}
           className={tab === "bills" ? "trade-invoice" : undefined}
         >
-          <summary>{createLabels[tab]}</summary>
           {tab === "bills" && (
             <TradeForm
               title={T("供应商发票", "Supplier invoice")}
@@ -246,7 +289,12 @@ export function Finance({
             </>
           )}
           {tab === "remittances" && (
-            <Remittance bills={bills} common={common} run={run} />
+            <Remittance
+              initial={prefill}
+              bills={bills}
+              common={common}
+              run={run}
+            />
           )}
           {tab === "freightPayments" && finance && (
             <TradeForm
@@ -268,52 +316,79 @@ export function Finance({
               save={(v) => run("freight-pay", v)}
             />
           )}
-        </details>
+        </div>
       )}
-      <div className="trade-filters">
-        <input
-          ref={searchField}
-          type="search"
-          aria-label={T("查找账单或货代", "Find a bill or forwarder")}
-          placeholder={T(
-            "搜索货代、发票、工作号或参考号",
-            "Search forwarder, invoice, job or reference",
+      {rows.length > 0 && (
+        <div className="trade-filters">
+          <input
+            ref={searchField}
+            type="search"
+            aria-label={searchLabels[tab]}
+            placeholder={searchLabels[tab]}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+          {["freights", "bills"].includes(tab) && (
+            <select
+              aria-label={T("付款状态", "Payment status")}
+              value={status}
+              onChange={(e) => setStatus(e.target.value)}
+            >
+              <option value="">{T("全部状态", "All statuses")}</option>
+              {["未付", "部分付款", "已付"].map((s) => (
+                <option key={s} value={s}>
+                  {T(s, paidLabels[s])}
+                </option>
+              ))}
+            </select>
           )}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        {["freights", "bills"].includes(tab) && (
-          <select
-            aria-label={T("付款状态", "Payment status")}
-            value={status}
-            onChange={(e) => setStatus(e.target.value)}
+          <a
+            className="btn"
+            href={
+              "/api/v1/export/" +
+              tab +
+              "?" +
+              new URLSearchParams({ q: query, status }).toString()
+            }
           >
-            <option value="">{T("全部状态", "All statuses")}</option>
-            {["未付", "部分付款", "已付"].map((s) => (
-              <option key={s} value={s}>
-                {T(s, paidLabels[s])}
-              </option>
-            ))}
-          </select>
-        )}
-        <a
-          className="btn"
-          href={
-            "/api/v1/export/" +
-            tab +
-            "?" +
-            new URLSearchParams({ q: query, status }).toString()
-          }
-        >
-          {T("导出 CSV ", "Export CSV ")}
-        </a>
-      </div>
+            {T("导出 CSV ", "Export CSV ")}
+          </a>
+        </div>
+      )}
+      {tab === "bills" && selectedBills.length > 0 && (
+        <div className="ledger-selection">
+          <span>
+            {selectedBills[0].company} · {selectedBills[0].currency}{" "}
+            {(
+              selectedBills.reduce(
+                (n, b) =>
+                  n + Math.round(b.amount * 100) - Math.round(b.paid * 100),
+                0,
+              ) / 100
+            ).toFixed(2)}{" "}
+            · {T("已选账单", "Selected bills")} {selectedBills.length}
+          </span>
+          <button
+            className="btn primary"
+            onClick={() => {
+              switchView("remittances");
+              setPrefill(selectedBills);
+              setCreating(true);
+            }}
+          >
+            {T("登记汇款", "Record remittance")}
+          </button>
+          <button className="btn" onClick={() => setSelectedIds([])}>
+            {T("清除选择", "Clear selection")}
+          </button>
+        </div>
+      )}
       {visibleRows.length === 0 && (
         <div className="trade-empty">
           <p role="status">
             {query || status
               ? T("没有符合筛选条件的记录。", "No records match these filters.")
-              : T("当前视图暂无记录。", "There are no records in this view.")}
+              : emptyLabels[tab]}
           </p>
           {(query || status) && (
             <button
@@ -332,93 +407,189 @@ export function Finance({
       {visibleRows.map((r) => {
         const state = paymentState(r);
         return (
-          <details key={r.id} open={target?.id === r.id || undefined}>
-            <summary>
-              {r.company || r.forwarder || r.reference} ·{" "}
-              {r.invoice || r.workNo || r.date} · {r.currency} {r.amount}{" "}
-              {state && T(state, paidLabels[state])}
-              {tab === "freights" &&
-                (r.approvedBy
-                  ? T(" · 已审批", " · Approved")
-                  : T(" · 待审批", " · Awaiting approval"))}
-            </summary>
-            <p>
-              {r.id} ·{" "}
-              {r.paid !== undefined
-                ? T("未付 ", "Unpaid ") + (r.amount - r.paid).toFixed(2)
-                : r.reference}{" "}
-              {r.due || r.eta} {r.approvedBy && T("已确认", "Approved")}
-            </p>
-            <p>
-              {[r.carrier, r.blNo, r.origin, r.destination, r.container]
-                .filter(Boolean)
-                .join(" · ")}{" "}
-              {r.allocations
-                ?.map((a: Entry) => a.id + " " + a.amount)
-                .join(" / ")}
-            </p>
-            {tab === "freights" && !r.approvedBy && user.role === "owner" && (
-              <div className="trade-preview">
-                <dl className="trade-decision">
-                  <div className="trade-decision-primary">
-                    <dt>{T("待锁定海运费", "Freight charge to lock")}</dt>
-                    <dd>
-                      {r.currency} {Number(r.amount).toFixed(2)}
-                    </dd>
-                  </div>
-                  <div>
-                    <dt>{T("货代 / 工作号", "Forwarder / job number")}</dt>
-                    <dd>
-                      {r.forwarder} · {r.workNo}
-                    </dd>
-                  </div>
-                </dl>
-                <p>
-                  {T(
-                    "确认后航次与费用将锁定，随后可分次登记付款。",
-                    "Approval locks the voyage and charge and enables payment in instalments.",
-                  )}
-                </p>
-                <button
-                  className="btn"
-                  onClick={() =>
-                    run("freight-approve", {
-                      id: r.id,
-                      expected: {
-                        forwarder: r.forwarder,
-                        workNo: r.workNo,
-                        currency: r.currency,
-                        amount: r.amount,
-                        at: r.at,
-                      },
-                    })
-                      .then(() => setApprovalError(null))
-                      .catch(setApprovalError)
-                  }
-                >
-                  {T("确认并锁定海运费", "Approve and lock freight charge")}
-                </button>
-              </div>
+          <div
+            key={r.id}
+            className={
+              "payable-record " + (ocean ? "ocean-record" : "supplier-record")
+            }
+          >
+            {tab === "bills" && r.paid < r.amount && (
+              <input
+                type="checkbox"
+                aria-label={T("选择账单 ", "Select bill ") + r.invoice}
+                checked={selectedIds.includes(r.id)}
+                disabled={
+                  selectedBills.length > 0 &&
+                  (r.company !== selectedBills[0].company ||
+                    r.currency !== selectedBills[0].currency ||
+                    (selectedBills.length >= 100 &&
+                      !selectedIds.includes(r.id)))
+                }
+                onChange={(e) =>
+                  setSelectedIds(
+                    e.target.checked
+                      ? [...selectedIds, r.id]
+                      : selectedIds.filter((id) => id !== r.id),
+                  )
+                }
+              />
             )}
-            <Attachment kind={tab} row={r} run={run} />
-          </details>
+            <details open={target?.id === r.id || undefined}>
+              <summary>
+                <span className="ledger-row">
+                  <strong>
+                    {[
+                      r.company || r.forwarder,
+                      r.invoice || r.workNo || r.reference,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  </strong>
+                  {r.paid !== undefined ? (
+                    <span className="ledger-facts">
+                      <span>
+                        {tab === "bills"
+                          ? T("到期日", "Due")
+                          : T("预计到港", "ETA")}{" "}
+                        {r.due || r.eta || "—"}
+                      </span>
+                      <span>
+                        {T("已付", "Paid")} {r.currency}{" "}
+                        {Number(r.paid).toFixed(2)}
+                      </span>
+                      <b>
+                        {T("待付", "Outstanding")} {r.currency}{" "}
+                        {(r.amount - r.paid).toFixed(2)}
+                      </b>
+                      <span>
+                        {state && T(state, paidLabels[state])}
+                        {tab === "freights" &&
+                          (r.approvedBy
+                            ? T(" · 已审批", " · Approved")
+                            : T(" · 待审批", " · Awaiting approval"))}
+                      </span>
+                    </span>
+                  ) : (
+                    <span className="ledger-facts">
+                      {r.date} · {r.currency} {Number(r.amount).toFixed(2)}
+                    </span>
+                  )}
+                </span>
+              </summary>
+              <p>
+                {r.id} · {T("金额", "Amount")} {r.currency}{" "}
+                {Number(r.amount).toFixed(2)} ·{" "}
+                {r.paid !== undefined
+                  ? T("未付 ", "Unpaid ") + (r.amount - r.paid).toFixed(2)
+                  : r.reference}{" "}
+                {r.due || r.eta} {r.approvedBy && T("已确认", "Approved")}
+              </p>
+              <p>
+                {[r.carrier, r.blNo, r.origin, r.destination, r.container]
+                  .filter(Boolean)
+                  .join(" · ")}{" "}
+                {r.allocations
+                  ?.map((a: Entry) => a.id + " " + a.amount)
+                  .join(" / ")}
+              </p>
+              {tab === "freights" && !r.approvedBy && user.role === "owner" && (
+                <div className="trade-preview">
+                  <dl className="trade-decision">
+                    <div className="trade-decision-primary">
+                      <dt>{T("待锁定海运费", "Freight charge to lock")}</dt>
+                      <dd>
+                        {r.currency} {Number(r.amount).toFixed(2)}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>{T("货代 / 工作号", "Forwarder / job number")}</dt>
+                      <dd>
+                        {r.forwarder} · {r.workNo}
+                      </dd>
+                    </div>
+                  </dl>
+                  <p>
+                    {T(
+                      "确认后航次与费用将锁定，随后可分次登记付款。",
+                      "Approval locks the voyage and charge and enables payment in instalments.",
+                    )}
+                  </p>
+                  <button
+                    className="btn"
+                    onClick={() =>
+                      run("freight-approve", {
+                        id: r.id,
+                        expected: {
+                          forwarder: r.forwarder,
+                          workNo: r.workNo,
+                          currency: r.currency,
+                          amount: r.amount,
+                          at: r.at,
+                        },
+                      })
+                        .then(() => setApprovalError(null))
+                        .catch(setApprovalError)
+                    }
+                  >
+                    {T("确认并锁定海运费", "Approve and lock freight charge")}
+                  </button>
+                </div>
+              )}
+              {tab === "freights" && (
+                <>
+                  {(data.freightPayments || [])
+                    .filter((p) =>
+                      p.allocations?.some((a: Entry) => a.id === r.id),
+                    )
+                    .map((p) => (
+                      <p key={p.id}>
+                        {p.date} · {p.reference} · {p.currency}{" "}
+                        {Number(p.amount).toFixed(2)}
+                      </p>
+                    ))}
+                  {finance && r.approvedBy && r.paid < r.amount && (
+                    <details>
+                      <summary>{T("登记付款", "Record payment")}</summary>
+                      <TradeForm
+                        title={T("海运付款", "Freight payment")}
+                        fields={common.filter((f) => f.key !== "currency")}
+                        save={(v) =>
+                          run("freight-pay", {
+                            ...v,
+                            id: r.id,
+                            currency: r.currency,
+                          })
+                        }
+                      />
+                    </details>
+                  )}
+                </>
+              )}
+              <Attachment kind={tab} row={r} run={run} />
+            </details>
+          </div>
         );
       })}
     </section>
   );
 }
 function Remittance({
+  initial,
   bills,
   common,
   run,
 }: {
   bills: Entry[];
+  initial: Entry[];
   common: Field[];
   run: Execute;
 }) {
   const T = useTradeLanguage();
-  const [rowCount, setRowCount] = useState(1);
-  const [scope, setScope] = useState({ company: "", currency: "" });
+  const [rowCount, setRowCount] = useState(initial.length || 1);
+  const [scope, setScope] = useState({
+    company: initial[0]?.company || "",
+    currency: initial[0]?.currency || "",
+  });
   const unpaid = bills.filter((b) => b.paid < b.amount);
   const companies = [...new Set<string>(unpaid.map((b) => b.company))].sort();
   const eligible = unpaid.filter(
@@ -492,12 +663,27 @@ function Remittance({
         {
           key: "company",
           label: T("收款公司", "Payee company"),
+          value: initial[0]?.company,
           choices: companies.map((c) => [c, c] as [string, string]),
         },
-        ...common,
+        ...common.map((f) => ({
+          ...f,
+          value:
+            f.key === "currency"
+              ? initial[0]?.currency
+              : f.key === "amount" && initial.length
+                ? (
+                    initial.reduce(
+                      (n, b) => n + Math.round(balance(b) * 100),
+                      0,
+                    ) / 100
+                  ).toFixed(2)
+                : undefined,
+        })),
         ...rows.flatMap((i): Field[] => [
           {
             key: "bill" + i,
+            value: initial[i]?.id,
             label: T("分摊账单 ", "Bill to allocate ") + (i + 1),
             choices: eligible.map((b) => [
               b.id,
@@ -513,6 +699,7 @@ function Remittance({
           },
           {
             key: "part" + i,
+            value: initial[i] ? balance(initial[i]).toFixed(2) : undefined,
             label: T("分摊金额 ", "Allocation amount ") + (i + 1),
             type: "number",
             hint: (values) => {

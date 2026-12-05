@@ -12,6 +12,9 @@ import React, { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import {
   LayoutDashboard,
+  Percent,
+  ReceiptText,
+  Ship,
   Users,
   Package,
   FileText,
@@ -169,8 +172,6 @@ import { Finance, Grants } from "./trade-finance";
 import { TaskPanel } from "./tasks";
 import { Commissions } from "./commissions";
 const navigation = [
-  ["commissions", "提成与销售报表", "Commissions & reports", Wallet],
-  ["finance", "应付与海运费", "Payables & freight", Wallet],
   ["dashboard", "经营总览", "Overview", LayoutDashboard],
   ["customers", "客户与跟进", "Customers", Users],
   ["products", "产品与价格", "Products", Package],
@@ -178,6 +179,9 @@ const navigation = [
   ["quotes", "报价与审批", "Quotations", FileText],
   ["orders", "订单履约", "Orders", Truck],
   ["receipts", "回款管理", "Payments", Wallet],
+  ["commissions", "销售提成", "Sales commissions", Percent],
+  ["finance", "供应商应付", "Supplier payables", ReceiptText],
+  ["freight", "海运费", "Ocean freight", Ship],
   ["inventory", "库存台账", "Inventory", Layers],
   ["contracts", "合同档案", "Contracts", FileText],
   ["notifications", "待办与提醒", "Notifications", Bell],
@@ -431,9 +435,12 @@ function Session({ end }: { end: () => void }) {
     return () => clearTimeout(timer);
   }, [notice]);
   const section =
-    ["settings", "customers", "finance", "commissions"].includes(page) &&
-    !portal
-      ? page
+    ["settings", "customers", "finance", "freight", "commissions"].includes(
+      page,
+    ) && !portal
+      ? page === "freight"
+        ? "finance"
+        : page
       : "";
   const [trade, setTrade] = useState<{
     section: string;
@@ -1112,14 +1119,16 @@ function Session({ end }: { end: () => void }) {
     portal
       ? ["products", "quotes", "orders", "profile"].includes(id)
       : id === "finance"
-        ? !!(data.tradeAccess?.[0]?.finance || data.tradeAccess?.[0]?.freight)
-        : id === "audits"
-          ? user?.role === "owner"
-          : id === "mails"
-            ? ["owner", "manager"].includes(user?.role || "")
-            : id === "settings"
+        ? !!data.tradeAccess?.[0]?.finance
+        : id === "freight"
+          ? !!(data.tradeAccess?.[0]?.finance || data.tradeAccess?.[0]?.freight)
+          : id === "audits"
+            ? user?.role === "owner"
+            : id === "mails"
               ? ["owner", "manager"].includes(user?.role || "")
-              : id !== "profile";
+              : id === "settings"
+                ? ["owner", "manager"].includes(user?.role || "")
+                : id !== "profile";
   const go = (id: string, filter = "all") => {
     setFinanceTarget(null);
     window.scrollTo({ top: 0 });
@@ -1691,15 +1700,17 @@ function Session({ end }: { end: () => void }) {
                     ? T(...portalTitles[page])
                     : T(title?.[1] || "", title?.[2] || "")}
                 </h1>
-                <p>
-                  {T(
-                    (portal
-                      ? "浏览产品、提交询价、确认报价，跟踪您公司的订单与交付。"
-                      : pageDescriptions[page]) ||
-                      "从每一次询价，到每一份如期交付。",
-                    "From the first inquiry to every delivery on time.",
-                  )}
-                </p>
+                {!["finance", "freight", "commissions"].includes(page) && (
+                  <p>
+                    {T(
+                      (portal
+                        ? "浏览产品、提交询价、确认报价，跟踪您公司的订单与交付。"
+                        : pageDescriptions[page]) ||
+                        "从每一次询价，到每一份如期交付。",
+                      "From the first inquiry to every delivery on time.",
+                    )}
+                  </p>
+                )}
               </div>
               <div className="heading-actions">
                 {page === "customers" &&
@@ -1884,6 +1895,7 @@ function Session({ end }: { end: () => void }) {
             ![
               "commissions",
               "finance",
+              "freight",
               "data",
               "profile",
               "notifications",
@@ -2321,7 +2333,7 @@ function Session({ end }: { end: () => void }) {
                     "freightPayments",
                   ].includes(kind)
                 ) {
-                  go("finance");
+                  go(kind.startsWith("freight") ? "freight" : "finance");
                   setFinanceTarget({ kind, id });
                   return;
                 }
@@ -2440,14 +2452,21 @@ function Session({ end }: { end: () => void }) {
             {page === "commissions" &&
               !portal &&
               (pageData ? (
-                <Commissions data={pageData} run={runInline} user={user} />
+                <Commissions
+                  openOrder={openOrder}
+                  data={pageData}
+                  run={runInline}
+                  user={user}
+                />
               ) : (
                 tradeFeedback
               ))}
-            {page === "finance" &&
+            {(page === "finance" || page === "freight") &&
               !portal &&
               (pageData ? (
                 <Finance
+                  key={page}
+                  ocean={page === "freight"}
                   data={pageData}
                   run={runInline}
                   user={user}
