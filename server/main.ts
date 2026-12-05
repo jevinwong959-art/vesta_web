@@ -47,7 +47,7 @@ import {
   customerCatalogue,
   listedInCatalogue,
 } from "./domain";
-import { scheduledFx } from "./fx";
+import { referenceRate, scheduledFx } from "./fx";
 import { detailView, searchView, businessExport } from "./views";
 import { templates, previewImport, commitImport } from "./imports";
 
@@ -352,6 +352,10 @@ class Api {
       "sales",
     ]);
     return read((db) => customerCatalogue(db));
+  }
+  @Get("reference-rate") async referenceRate(@Req() req: Request) {
+    await authenticate(req.cookies.vesta_session);
+    return read(referenceRate);
   }
   @Get("detail/:kind/:id") async detail(
     @Param("kind") kind: string,

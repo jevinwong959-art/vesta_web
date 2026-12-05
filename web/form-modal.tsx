@@ -9,7 +9,6 @@ export default function FormModal({
   en,
   form,
   products,
-  rates,
   orders,
   onClose,
   onError,
@@ -18,7 +17,6 @@ export default function FormModal({
   en: boolean;
   form: Form;
   products: Row[];
-  rates: Row[];
   orders: {
     value: string;
     label: string;
@@ -48,9 +46,7 @@ export default function FormModal({
     if (form.quote) editorHeading.current?.focus();
   }, [form]);
   useEffect(() => () => photoReader.current?.abort(), []);
-  const quoteFx = values.fxId
-    ? rates.find((r) => r.id === values.fxId)
-    : products[0]?.pricingFx;
+  const [quoteFx, setQuoteFx] = useState(form.savedFx || form.referenceFx);
   const canConvert =
     quoteFx &&
     !quoteFx.invalid &&
@@ -95,15 +91,19 @@ export default function FormModal({
                     f.key === "currency" &&
                     values.currency !== e.target.value
                   ) {
-                    const fx = values.fxId
-                      ? rates.find((r) => r.id === values.fxId)
-                      : products[0]?.pricingFx;
-                    if (
-                      !fx ||
-                      fx.invalid ||
-                      !Number.isFinite(Number(fx.rate)) ||
-                      Number(fx.rate) <= 0
-                    ) {
+                    const fx = quoteFx;
+                    if (!fx || !canConvert) {
+                      const hasAmounts = [
+                        ...items.map((i) => i.price),
+                        values.freight,
+                        values.fees,
+                        values.discount,
+                      ].some((v) => Number(v || 0) !== 0);
+                      if (!hasAmounts && e.target.value === "CNY") {
+                        setValues({ ...values, currency: "CNY" });
+                        setError("");
+                        return;
+                      }
                       setError(
                         en
                           ? "An exchange rate is required to switch currencies."
@@ -127,7 +127,6 @@ export default function FormModal({
                     setValues({
                       ...values,
                       currency: e.target.value,
-                      fxId: fx.id,
                       freight: convert(values.freight),
                       fees: convert(values.fees),
                       discount: convert(values.discount),
@@ -196,10 +195,21 @@ export default function FormModal({
             setBusy(true);
             setError("");
             try {
+              if (form.quote && values.currency === "USD" && !canConvert)
+                throw Error(
+                  en
+                    ? "No reference rate is available for a USD quotation."
+                    : "暂无有效参考汇率，无法保存美元报价。",
+                );
               await form.submit({
                 ...values,
                 ...(photo ? { photoContent: photo.split(",")[1] } : {}),
-                ...(form.quote ? { items } : {}),
+                ...(form.quote
+                  ? {
+                      items,
+                      fxId: values.currency === "USD" ? quoteFx?.id : undefined,
+                    }
+                  : {}),
                 ...(form.allocations ? { allocations } : {}),
               });
               onSuccess();
@@ -431,11 +441,38 @@ export default function FormModal({
                       " CNY · " +
                       quoteFx.date +
                       " · " +
-                      quoteFx.source
+                      quoteFx.source +
+                      (quoteFx.simulated
+                        ? en
+                          ? " · Simulated"
+                          : " · 模拟汇率"
+                        : "") +
+                      (quoteFx.stale
+                        ? en
+                          ? " · Older than 7 days"
+                          : " · 数据已超过7天"
+                        : "") +
+                      (quoteFx.updateFailed
+                        ? en
+                          ? " · Update failed"
+                          : " · 最近查询失败"
+                        : "")
                     : en
                       ? "No valid exchange rate"
                       : "无可用汇率"}
                 </p>
+                {form.referenceFx?.id &&
+                  quoteFx?.id !== form.referenceFx.id && (
+                    <button
+                      className="btn"
+                      type="button"
+                      onClick={() => setQuoteFx(form.referenceFx)}
+                    >
+                      {en
+                        ? "Use current reference rate and keep unit prices"
+                        : "采用最近参考汇率并保留单价"}
+                    </button>
+                  )}
                 <button
                   type="button"
                   className="btn"
@@ -451,7 +488,7 @@ export default function FormModal({
                 >
                   {en
                     ? "Apply current reference prices"
-                    : "按所选汇率采用当前产品参考价"}
+                    : "按本单汇率采用产品参考价"}
                 </button>
                 <p className="muted">
                   {en
@@ -578,24 +615,18 @@ export default function FormModal({
                 {renderFields(
                   form.fields.filter(
                     (f) =>
-                      ![
-                        "customer",
-                        "currency",
-                        "fxId",
-                        "taxNotes",
-                        "note",
-                      ].includes(f.key),
+                      !["customer", "currency", "taxNotes", "note"].includes(
+                        f.key,
+                      ),
                   ),
                 )}
                 <details>
                   <summary>
-                    {en
-                      ? "FX version, tax and notes"
-                      : "汇率版本、税费与对客说明"}
+                    {en ? "Taxes and customer notes" : "税费与对客说明"}
                   </summary>
                   {renderFields(
                     form.fields.filter((f) =>
-                      ["fxId", "taxNotes", "note"].includes(f.key),
+                      ["taxNotes", "note"].includes(f.key),
                     ),
                   )}
                 </details>
@@ -634,9 +665,16 @@ export default function FormModal({
                   )}
                 </strong>
                 <small>
-                  {form.savedDraft && values === initial.current.values && items === initial.current.items
-                    ? (en ? "Saved draft" : "已保存草稿") + " · " + form.savedDraft
-                    : en ? "Draft edits pending save" : "待保存草稿"}
+                  {form.savedDraft &&
+                  values === initial.current.values &&
+                  items === initial.current.items &&
+                  quoteFx?.id === (form.savedFx || form.referenceFx)?.id
+                    ? (en ? "Saved draft" : "已保存草稿") +
+                      " · " +
+                      form.savedDraft
+                    : en
+                      ? "Draft edits pending save"
+                      : "待保存草稿"}
                 </small>
               </div>
             )}

@@ -537,7 +537,7 @@ test("provider refresh deduplicates, versions corrections, preserves cache on fa
     assert.equal(success.dataDate, revised.date);
     assert.equal(success.requestedDate, fx.chinaDay());
     assert.equal(success.rateId, revised.id);
-    // An older observation fetched later must not replace a newer data date.
+    // The most recent successful lookup can return an earlier observation.
     globalThis.fetch = async () =>
       Response.json({
         base: "USD",
@@ -545,8 +545,8 @@ test("provider refresh deduplicates, versions corrections, preserves cache on fa
         rate: 7.1,
         date: "2026-11-05",
       });
-    await fx.refreshRates("test");
-    assert.equal((await db.read((s) => fx.latestRate(s))).id, revised.id);
+    const mostRecent = await fx.refreshRates("test");
+    assert.equal((await db.read((s) => fx.latestRate(s))).id, mostRecent.id);
     const count = (
       await client.query("SELECT count(*) FROM records WHERE kind='rates'")
     ).rows[0].count;
@@ -558,7 +558,7 @@ test("provider refresh deduplicates, versions corrections, preserves cache on fa
       (await db.read((s) => s.get("settings", "fx-status"))).error,
       /offline fixture/,
     );
-    assert.equal((await db.read((s) => fx.latestRate(s))).id, revised.id);
+    assert.equal((await db.read((s) => fx.latestRate(s))).id, mostRecent.id);
     assert.equal(
       (await client.query("SELECT count(*) FROM records WHERE kind='rates'"))
         .rows[0].count,
@@ -1276,6 +1276,15 @@ test("catalogue USD follows reference FX while manual rates and saved quotations
       fetchedAt: "2026-02-01T00:00:00Z",
     });
     assert.equal((await get("buyer")).usd, 6);
+    await request(null, "reference-rate", undefined, 401);
+    for (const role of ["owner", "manager", "sales", "buyer"]) {
+      const summary = await request(role, "reference-rate");
+      assert.equal(summary.id, "PRICE-REF-2");
+      assert.equal(summary.rate, "8");
+      assert.equal(summary.simulated, false);
+      assert.equal(summary.date, date);
+      assert.equal(summary.error, undefined);
+    }
     const saved = (await request("sales", "data/quotes")).find(
       (x) => x.id === q.id,
     );
@@ -1306,6 +1315,9 @@ test("catalogue USD follows reference FX while manual rates and saved quotations
       date: "2999-01-01",
       fetchedAt: "2999-01-01",
     });
+    const unavailable = await request("buyer", "reference-rate");
+    assert.equal(unavailable.id, null);
+    assert.equal(unavailable.rate, null);
     assert.equal((await get("buyer")).usd, null);
     assert.equal((await get("buyer")).price, 48);
     await put({
@@ -1319,9 +1331,88 @@ test("catalogue USD follows reference FX while manual rates and saved quotations
     assert.equal(fallback.usd, 6.4);
     assert.equal(fallback.pricingFx.simulated, true);
     assert.equal(fallback.pricingFx.stale, true);
+    const demoSummary = await request("buyer", "reference-rate");
+    assert.equal(demoSummary.id, "OFFLINE");
+    assert.equal(demoSummary.simulated, true);
   } finally {
     await client.query("DELETE FROM records WHERE kind='rates'");
     for (const r of backup) await put(r.data);
+  }
+});
+
+test("last successful FX drives new USD drafts after a failed lookup and stays locked through approval", async () => {
+  const status = (
+    await client.query(
+      "SELECT data FROM records WHERE kind='settings' AND id='fx-status'",
+    )
+  ).rows[0]?.data;
+  const rate = {
+    id: "FX-750-STALE",
+    rate: "6.25",
+    base: "USD",
+    quote: "CNY",
+    source: "Fixture rate provider",
+    date: "2020-01-01",
+    fetchedAt: new Date().toISOString(),
+  };
+  const update = (kind, row) =>
+    client.query(
+      "INSERT INTO records(kind,id,data) VALUES($1,$2,$3) ON CONFLICT(kind,id) DO UPDATE SET data=excluded.data",
+      [kind, row.id, JSON.stringify(row)],
+    );
+  let draft;
+  try {
+    await update("rates", rate);
+    await update("settings", {
+      id: "fx-status",
+      rateId: rate.id,
+      error: "offline fixture",
+      successAt: rate.fetchedAt,
+    });
+    const summary = await request("sales", "reference-rate");
+    assert.equal(summary.id, rate.id);
+    assert.equal(summary.updateFailed, true);
+    assert.equal(summary.stale, true);
+    assert.equal(summary.simulated, false);
+    assert(!JSON.stringify(summary).includes("offline fixture"));
+    const product = (await request("sales", "data/products")).find(
+      (p) => p.id === "P-002",
+    );
+    assert.equal(product.pricingFx.id, rate.id);
+    draft = await act("sales", "quote-save", {
+      customer: "C-001",
+      currency: "USD",
+      items: [{ product: product.id, qty: 50, price: product.usd }],
+      depositPct: 30,
+      valid: "2099-01-01",
+      eta: "2099-02-01",
+    });
+    assert.equal(draft.fx.id, rate.id);
+    const newer = { ...rate, id: "FX-750-NEW", rate: "7.25" };
+    await update("rates", newer);
+    await update("settings", {
+      id: "fx-status",
+      rateId: newer.id,
+      error: null,
+    });
+    const submitted = await act("sales", "quote-submit", { id: draft.id });
+    assert.equal(submitted.status, "pending");
+    assert.equal(submitted.fx.id, rate.id);
+    assert.equal(submitted.total, draft.total);
+    assert.equal((await request("sales", "reference-rate")).id, newer.id);
+  } finally {
+    if (draft)
+      await client.query("DELETE FROM records WHERE kind='quotes' AND id=$1", [
+        draft.id,
+      ]);
+    await client.query(
+      "DELETE FROM records WHERE kind='rates' AND id IN ('FX-750-STALE','FX-750-NEW')",
+    );
+    if (status) await update("settings", status);
+    else
+      await client.query(
+        "DELETE FROM records WHERE kind='settings' AND id='fx-status'",
+      );
   }
 });
 

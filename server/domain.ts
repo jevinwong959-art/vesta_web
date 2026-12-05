@@ -34,7 +34,14 @@ import {
 import { productCopy } from "./product-copy";
 import { cataloguePricing } from "./pricing";
 import { withProductPhoto } from "./product-photo";
-import { latestRate, stale, refreshRates, chinaDay } from "./fx";
+import {
+  isDemoRate,
+  isQueriedRate,
+  latestRate,
+  stale,
+  refreshRates,
+  chinaDay,
+} from "./fx";
 
 const text = z.string().trim().min(1).max(500);
 const amount = z.coerce
@@ -862,10 +869,18 @@ async function performAction(
         const fx =
           v.currency === "USD"
             ? v.fxId
-              ? await required(db, "rates", v.fxId)
+              ? previous?.fx?.id === v.fxId
+                ? previous.fx
+                : await required(db, "rates", v.fxId)
               : previous?.fx || (await latestRate(db))
             : undefined;
         if (v.currency === "USD" && !fx) fail("缺少可用汇率");
+        if (
+          fx?.simulated &&
+          (process.env.VESTA_MODE === "operations" ||
+            process.env.NODE_ENV === "production")
+        )
+          fail("正式运营不可采用模拟汇率");
         if (
           fx &&
           (fx.invalid ||
@@ -976,8 +991,14 @@ async function performAction(
         if (q.valid < businessDay()) fail("报价已过期");
         if (q.items.some((i: any) => i.cost == null))
           fail("存在未核定成本，请管理人员维护");
-        if (q.fx && stale(q.fx) && !q.fx.confirmedBy)
-          fail("汇率已过期，需管理确认或指定新版本");
+        if (
+          q.fx &&
+          stale(q.fx) &&
+          !isQueriedRate(q.fx) &&
+          !q.fx.confirmedBy &&
+          !isDemoRate(q.fx)
+        )
+          fail("历史汇率已过期，请在草稿中使用最近查询汇率");
         const rule = await required(db, "settings", "rules");
         const rate =
           q.currency === "USD" ? new Decimal(q.fx.rate) : new Decimal(1);

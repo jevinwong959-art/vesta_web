@@ -250,7 +250,7 @@ if (process.argv.includes("--serve")) {
       ...process.env,
       PORT: port,
       APP_ORIGINS: `http://127.0.0.1:${port},http://localhost:${port}`,
-      FX_AUTO: "false",
+      FX_AUTO: process.env.FX_AUTO ?? "true",
       REFERENCE_DATE: "2026-10-20",
       UPLOAD_DIR: ".local/reference-uploads",
     },

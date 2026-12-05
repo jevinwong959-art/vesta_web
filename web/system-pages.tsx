@@ -11,11 +11,12 @@ const translate =
 const titles: Record<string, [string, string]> = {
   products: ["商品", "Products"],
   customers: ["客户", "Customers"],
+  inquiries: ["询价申请", "Purchase requests"],
   quotes: ["报价", "Quotations"],
   orders: ["订单", "Orders"],
   bills: ["供应商账单", "Supplier bills"],
   remittances: ["对外汇款", "Remittances"],
-  freights: ["海运与费用", "Ocean freight"],
+  freights: ["海运费", "Ocean freight"],
   freightPayments: ["海运付款", "Freight payments"],
   openingStock: ["期初库存", "Opening stock"],
   openingAR: ["期初应收", "Opening receivables"],

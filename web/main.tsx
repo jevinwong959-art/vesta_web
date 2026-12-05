@@ -1,3 +1,4 @@
+import Decimal from "decimal.js";
 import { WorkspaceNavigation } from "./workspace-navigation";
 
 import { useRequestDraft } from "./request-draft";
@@ -6,7 +7,7 @@ import FormModal from "./form-loader";
 import { Login } from "./login";
 import type { Form, Field } from "./form-types";
 import {
-  PricingNote,
+  TodayRate,
   productPrice,
   productUnit,
   quantitySummary,
@@ -126,8 +127,7 @@ const pageDescriptions: Record<string, string> = {
   dashboard: "订单、交付、回款与待办，掌握当前业务进展。",
   customers: "一客一档，把每次沟通、历史订单和维护计划沉淀在一起。",
   products: "共享产品资料、销售价与交期；成本仅对管理角色开放。",
-  inquiries:
-    "产品页发起的询价统一汇总于此。客户自行提交，内部人员可代客户登记，受理后创建报价。",
+  inquiries: "受理采购需求，按申请中的客户和商品创建报价。",
   quotes: "草稿 → 提交审批 → 版本冻结 → 对客发布。正式报价始终有据可查。",
   orders: "从预付款到生产、分批发货与签收，履约和资金状态独立记录。",
   receipts: "到账线索、管理核实与订单核销分开记录，按原币追踪每一笔收款。",
@@ -135,7 +135,6 @@ const pageDescriptions: Record<string, string> = {
     "库存 = 期初 + 入库 − 出库；经理登记生产、出库与调整申请，管理审批调整。",
   contracts: "以订单归档合同与版本，授权查看和下载。",
   notifications: "客户维护、报价审批、订单交付与尾款提醒；已读不等于完成跟进。",
-  rates: "每日参考汇率自动查询，保留来源、数据日期和版本；历史单据保持锁定。",
   mails: "查看提醒、账号邮件、投递结果与重试状态。",
   audits: "追溯每次业务操作的时间、操作者和关联对象。",
   settings: "管理、经理、销售、客户四类角色，各司其职，独立审批。",
@@ -152,7 +151,6 @@ const englishDescriptions: Record<string, string> = {
     "Verify payment leads and reconcile allocations in the original currency.",
   inventory: "Review stock on hand, reservations, adjustments and movements.",
   contracts: "Find contract versions and signatures by order.",
-  rates: "Check reference rates, sources and adopted versions.",
   settings: "Review account roles, responsibilities and data access.",
   mails: "Check delivery status and investigate failed notifications.",
   audits: "Trace business actions by date, actor and record.",
@@ -209,17 +207,15 @@ const navigation = [
   ["dashboard", "经营总览", "Overview", LayoutDashboard],
   ["customers", "客户管理", "Customers", Users],
   ["products", "产品与价格", "Products", Package],
-  ["inquiries", "询价申请", "Requests", Mail],
-  ["quotes", "报价管理", "Quotations", FileText],
+  ["quotes", "询价与报价", "Requests & quotations", FileText],
   ["orders", "订单履约", "Orders", Truck],
   ["receipts", "客户回款", "Payments", Wallet],
   ["commissions", "销售提成", "Sales commissions", Percent],
   ["finance", "供应商应付", "Supplier payables", ReceiptText],
-  ["freight", "海运与费用", "Ocean freight", Ship],
+  ["freight", "海运费", "Ocean freight", Ship],
   ["inventory", "库存台账", "Inventory", Layers],
   ["contracts", "合同档案", "Contracts", FileText],
   ["notifications", "我的待办", "My tasks", Bell],
-  ["rates", "参考汇率", "Exchange rates", Globe],
   ["mails", "系统通知日志", "Notification log", Mail],
   ["audits", "操作审计", "Audit trail", Activity],
   ["data", "数据导入导出", "Data import & export", Download],
@@ -282,6 +278,10 @@ function Session({ end }: { end: () => void }) {
     user?.role === "customer" &&
     page === "quotes" &&
     portalQuoteTab === "requests";
+  const staffSalesDocuments =
+    user?.role !== "customer" && (page === "inquiries" || page === "quotes");
+  const navigationPage = staffSalesDocuments ? "quotes" : page;
+  const lastStaffDocumentTab = useRef<"inquiries" | "quotes">("inquiries");
   const toolbarKind =
     page === "inventory" ? "products" : portalRequests ? "inquiries" : page;
   const catalogueCurrency =
@@ -382,6 +382,26 @@ function Session({ end }: { end: () => void }) {
       throw error;
     }
   }
+  const marketRequest = useRef(0);
+  async function refreshReferenceRate() {
+    if (!user) return;
+    const request = ++marketRequest.current;
+    const current = () =>
+      request === marketRequest.current && user.csrf === activeSession.current;
+    try {
+      const rate = await api("reference-rate");
+      if (current())
+        setData((previous) => ({ ...previous, referenceRate: [rate] }));
+    } catch {
+      if (current())
+        setData((previous) => ({
+          ...previous,
+          referenceRate: [
+            { ...previous.referenceRate?.[0], updateFailed: true },
+          ],
+        }));
+    }
+  }
   async function load() {
     if (!user) return;
     const version = ++loadVersion.current;
@@ -415,7 +435,6 @@ function Session({ end }: { end: () => void }) {
             "contracts",
             "follows",
             "tasks",
-            "rates",
             "ledger",
             "adjustments",
             "notifications",
@@ -436,13 +455,20 @@ function Session({ end }: { end: () => void }) {
             api("customer-directory").then((v) => ["customerDirectory", v]),
           );
       }
-      const next = Object.fromEntries(await Promise.all(requests));
+      const [loaded] = await Promise.all([
+        Promise.all(requests),
+        refreshReferenceRate(),
+      ]);
+      const next = Object.fromEntries(loaded);
 
       if (current()) {
         setOperating(health.mode === "operations");
         setReferenceDate(health.referenceDate);
         setReference(health.referenceDate);
-        setData(next);
+        setData((previous) => ({
+          ...next,
+          referenceRate: previous.referenceRate || [],
+        }));
         if (portal) setError("");
         setDetail((previous) => {
           if (!previous?.id) return previous;
@@ -506,6 +532,7 @@ function Session({ end }: { end: () => void }) {
     if (!user || catalogueOpen) return;
     let active = true;
     const refreshProducts = async () => {
+      void refreshReferenceRate();
       try {
         await checkHealth();
         if (!active) return;
@@ -519,7 +546,6 @@ function Session({ end }: { end: () => void }) {
         /* Existing values remain visible; explicit refresh reports network failures. */
       }
     };
-    void refreshProducts();
     const timer = setInterval(() => {
       if (document.visibilityState === "visible") void refreshProducts();
     }, 60000);
@@ -961,6 +987,8 @@ function Session({ end }: { end: () => void }) {
     if (!portal && n.kind === "inquiries") {
       go("inquiries", "all");
       setQuery(n.entity);
+      const row = rows("inquiries").find((i) => i.id === n.entity);
+      if (row) setAux({ kind: "inquiries", row });
       return;
     }
     if (portal && n.kind === "inquiries") {
@@ -989,7 +1017,10 @@ function Session({ end }: { end: () => void }) {
         }
         location.hash = "#customer/" + encodeURIComponent(row.id);
       } else if (kind === "orders") openOrder(row);
-      else setDetail({ ...row, detailKind: kind });
+      else {
+        if (!portal) go("quotes", "all");
+        setDetail({ ...row, detailKind: kind });
+      }
       return;
     }
     setTaskTab("todo");
@@ -997,6 +1028,21 @@ function Session({ end }: { end: () => void }) {
     setQuery(n.entity || "");
   }
   function quote(q?: Row, source?: Row, account?: Row) {
+    const requestCustomer =
+      source?.customer || (q?.inquiry ? q.customer : undefined);
+    const referenceFx = rows("referenceRate")[0];
+    const savedFx = q?.status === "draft" ? q.fx : undefined;
+    const initialPrice = (productId: string) => {
+      const product = rows("products").find((p) => p.id === productId);
+      if (!product) return "";
+      if (source?.currency !== "USD") return product.price;
+      return referenceFx?.rate
+        ? new Decimal(product.price)
+            .div(referenceFx.rate)
+            .toDecimalPlaces(2)
+            .toNumber()
+        : "";
+    };
     window.scrollTo({ top: 0 });
     setDetail(null);
     setForm({
@@ -1005,36 +1051,31 @@ function Session({ end }: { end: () => void }) {
         q ? "Edit / revise quotation" : "New quotation",
       ),
       quote: true,
+      referenceFx,
+      savedFx,
       savedDraft: q?.status === "draft" ? q.id : undefined,
       sourceLabel: source?.id || q?.inquiry,
       items: q?.items ||
         source?.items?.map((i: any) => ({
           ...i,
-          price:
-            productPrice(
-              rows("products").find((p) => p.id === i.product),
-              source.currency,
-            ) ?? "",
+          price: initialPrice(i.product),
         })) || [
           {
             product: source?.product || "",
             qty: source?.qty || "",
-            price: source?.product
-              ? productPrice(
-                  rows("products").find((p) => p.id === source.product),
-                  source.currency,
-                )
-              : "",
+            price: source?.product ? initialPrice(source.product) : "",
           },
         ],
       fields: [
         {
           key: "customer",
           label: T("客户", "Customer"),
-          options: [
-            { value: "", label: T("选择客户", "Choose customer") },
-            ...customerOptions,
-          ],
+          options: requestCustomer
+            ? customerOptions.filter((c) => c.value === requestCustomer)
+            : [
+                { value: "", label: T("选择客户", "Choose customer") },
+                ...customerOptions,
+              ],
           value: q?.customer || source?.customer || account?.id || "",
         },
         {
@@ -1103,21 +1144,6 @@ function Session({ end }: { end: () => void }) {
           value: q?.discount || 0,
         },
         {
-          key: "fxId",
-          label: T("汇率版本", "FX version"),
-          required: false,
-          options: [
-            { value: "", label: T("最新参考值", "Latest reference") },
-            ...rows("rates")
-              .filter((r) => !r.invalid || r.id === q?.fx?.id)
-              .map((r) => ({
-                value: r.id,
-                label: `${r.date} · ${r.rate} · ${r.source}`,
-              })),
-          ],
-          value: q?.fx?.id || rows("products")[0]?.pricingFx?.id || "",
-        },
-        {
           key: "taxNotes",
           label: T("税费说明", "Taxes"),
           value: q?.taxNotes || "",
@@ -1157,6 +1183,10 @@ function Session({ end }: { end: () => void }) {
               : { revisionOf: q.id }
             : {}),
         }).then((saved) => {
+          if (source || (page === "quotes" && q && q.status !== "draft")) {
+            go("quotes", "all");
+            setQuery(saved.inquiry || saved.id);
+          }
           setNotice(
             T(
               `已保存报价草稿 ${saved.id}`,
@@ -1466,6 +1496,8 @@ function Session({ end }: { end: () => void }) {
     if (!portal) savedListViews.current[page] = { query, filter: statusFilter };
     const previous =
       !portal && filter === undefined ? savedListViews.current[id] : undefined;
+    if (!portal && (id === "inquiries" || id === "quotes"))
+      lastStaffDocumentTab.current = id;
     setPage(id);
     if (portal && id === "quotes") setPortalQuoteTab("quotes");
     setQuery(previous?.query || "");
@@ -1585,35 +1617,39 @@ function Session({ end }: { end: () => void }) {
   });
   const summaries: Record<string, any[]> = {
     inquiries: [
-      numberCard("全部询价", rows("inquiries"), "当前授权范围"),
       numberCard(
-        "待受理",
-        rows("inquiries").filter((r) => r.status === "new"),
-        "等待创建报价",
+        T("全部询价", "Purchase requests"),
+        rows("inquiries"),
+        T("当前授权范围", "In your scope"),
       ),
       numberCard(
-        "已报价 / 转订单",
+        T("待受理", "Awaiting review"),
+        rows("inquiries").filter((r) => r.status === "new"),
+        T("等待创建报价", "Ready to quote"),
+      ),
+      numberCard(
+        T("已报价 / 转订单", "Quoted / ordered"),
         rows("inquiries").filter((r) =>
           ["quoted", "ordered"].includes(r.status),
         ),
-        "已有后续业务",
+        T("已有后续业务", "Linked to a quotation or order"),
       ),
     ],
     quotes: [
       numberCard(
-        "待发布",
+        T("待发布", "Awaiting publication"),
         rows("quotes").filter((r) => r.status === "approved" && !r.published),
-        "已批准，等待对客发布",
+        T("已批准，等待对客发布", "Approved, ready to publish"),
       ),
       numberCard(
-        "待审批",
+        T("待审批", "Awaiting approval"),
         rows("quotes").filter((r) => r.status === "pending"),
-        "独立审批",
+        T("独立审批", "Awaiting independent review"),
       ),
       numberCard(
-        "客户已接受",
+        T("客户已接受", "Accepted quotations"),
         rows("quotes").filter((r) => r.status === "accepted"),
-        "已确认转单",
+        T("已确认转单", "Converted to orders"),
       ),
     ],
     orders: [
@@ -1741,7 +1777,7 @@ function Session({ end }: { end: () => void }) {
       return T("我的销售业绩", "My sales performance");
     return T(zh, english);
   };
-  const title = navigation.find((n) => n[0] === page);
+  const title = navigation.find((n) => n[0] === navigationPage);
   if (!ready) return <div className="loading">VESTA · Loading workspace…</div>;
   if (user && !data.products && !error)
     return (
@@ -1944,9 +1980,11 @@ function Session({ end }: { end: () => void }) {
           ) : (
             <WorkspaceNavigation
               userId={user.id}
-              page={page}
+              page={navigationPage}
               en={en}
-              onGo={go}
+              onGo={(id) =>
+                go(id === "quotes" ? lastStaffDocumentTab.current : id)
+              }
               links={navigation
                 .filter(([id]) => allowed(id))
                 .map(([id, zh, eng, icon]) => ({
@@ -2027,9 +2065,10 @@ function Session({ end }: { end: () => void }) {
             <strong>
               {portal
                 ? T(...portalTitles[page])
-                : pageLabel(page, title?.[1] || "", title?.[2] || "")}
+                : pageLabel(navigationPage, title?.[1] || "", title?.[2] || "")}
             </strong>
           </div>
+          <TodayRate rate={data.referenceRate?.[0]} en={en} />
           <div className="top-actions">
             {!portal && (
               <button
@@ -2139,7 +2178,7 @@ function Session({ end }: { end: () => void }) {
               en={en}
               form={form}
               products={rows("products")}
-              rates={rows("rates")}
+
               orders={orderOptions}
               onClose={() => setForm(null)}
               onError={setError}
@@ -2167,7 +2206,11 @@ function Session({ end }: { end: () => void }) {
                 <h1>
                   {portal
                     ? T(...portalTitles[page])
-                    : pageLabel(page, title?.[1] || "", title?.[2] || "")}
+                    : pageLabel(
+                        navigationPage,
+                        title?.[1] || "",
+                        title?.[2] || "",
+                      )}
                 </h1>
                 {!portal &&
                   pageDescriptions[page] &&
@@ -2296,21 +2339,14 @@ function Session({ end }: { end: () => void }) {
                 {page === "inquiries" &&
                   (sales || portal) &&
                   btn(T("+ 新建询价", "+ New request"), () => inquiry(), true)}
-                {(detail?.detailKind || page) === "quotes" &&
+                {page === "quotes" &&
                   sales &&
-                  btn("+ 新建报价", () => quote(), true)}
+                  btn(T("+ 新建报价", "+ New quotation"), () => quote(), true)}
                 {page === "receipts" &&
                   (sales || finance) &&
                   btn(
                     T("+ 提交回款线索", "+ Submit payment lead"),
                     () => receipt(),
-                    true,
-                  )}
-                {page === "rates" &&
-                  finance &&
-                  btn(
-                    "立即查询参考汇率",
-                    () => perform("fx-refresh", {}),
                     true,
                   )}
               </div>
@@ -2354,6 +2390,52 @@ function Session({ end }: { end: () => void }) {
               onTask={openTask}
               onOrder={openOrder}
             />
+          )}
+          {staffSalesDocuments && (
+            <div
+              className="tabs"
+              role="tablist"
+              aria-label={T("询价与报价", "Requests & quotations")}
+            >
+              {(["inquiries", "quotes"] as const).map((id) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  id={"sales-tab-" + id}
+                  aria-controls="sales-document-list"
+                  aria-selected={page === id}
+                  tabIndex={page === id ? 0 : -1}
+                  className={page === id ? "active" : ""}
+                  onClick={() => {
+                    if (page !== id) go(id);
+                  }}
+                  onKeyDown={(event) => {
+                    if (
+                      !["ArrowLeft", "ArrowRight", "Home", "End"].includes(
+                        event.key,
+                      )
+                    )
+                      return;
+                    event.preventDefault();
+                    const next =
+                      event.key === "Home"
+                        ? "inquiries"
+                        : event.key === "End"
+                          ? "quotes"
+                          : id === "quotes"
+                            ? "inquiries"
+                            : "quotes";
+                    if (next !== id) go(next);
+                    document.getElementById("sales-tab-" + next)?.focus();
+                  }}
+                >
+                  {id === "inquiries"
+                    ? T("询价申请", "Purchase requests")
+                    : T("报价管理", "Quotations")}
+                </button>
+              ))}
+            </div>
           )}
           {summaries[page] &&
             !portal &&
@@ -2574,11 +2656,6 @@ function Session({ end }: { end: () => void }) {
                   <option value="USD">USD</option>
                 </select>
               </label>
-              <PricingNote
-                product={rows("products")[0]}
-                en={en}
-                currency={catalogueCurrency}
-              />
             </div>
           )}
           {page === "products" && !portal && (
@@ -2781,6 +2858,7 @@ function Session({ end }: { end: () => void }) {
                   }
                   go(kind);
                   if (kind === "orders") openOrder(row);
+                  else if (kind === "inquiries") setAux({ kind, row });
                   else setDetail({ ...row, detailKind: kind });
                 }}
               />
@@ -2829,8 +2907,13 @@ function Session({ end }: { end: () => void }) {
               onOrder={openOrder}
             />
           )}
-          {page === "inquiries" && (
-            <section className="card">
+          {page === "inquiries" && !portal && (
+            <section
+              className="card"
+              role="tabpanel"
+              id="sales-document-list"
+              aria-labelledby="sales-tab-inquiries"
+            >
               {table(
                 [
                   T("申请编号", "Request"),
@@ -2862,19 +2945,27 @@ function Session({ end }: { end: () => void }) {
                   sales ? (
                     i.status === "new" ? (
                       <>
-                        {btn("创建报价", () => quote(undefined, i))}
-                        {btn("关闭申请", () =>
+                        {btn(T("创建报价", "Create quotation"), () =>
+                          quote(undefined, i),
+                        )}
+                        {btn(T("关闭申请", "Close request"), () =>
                           openForm(
-                            "关闭申请",
-                            [{ key: "reason", label: "关闭原因" }],
+                            T("关闭申请", "Close request"),
+                            [
+                              {
+                                key: "reason",
+                                label: T("关闭原因", "Reason for closing"),
+                              },
+                            ],
                             "inquiry-close",
                             { id: i.id },
                           ),
                         )}
                       </>
                     ) : (
-                      btn("查看关联报价", () => {
-                        go("quotes");
+                      rows("quotes").some((q) => q.inquiry === i.id) &&
+                      btn(T("查看关联报价", "View quotations"), () => {
+                        go("quotes", "all");
                         setQuery(i.id);
                       })
                     )
@@ -2916,7 +3007,12 @@ function Session({ end }: { end: () => void }) {
               ))}
           </TradeLanguage.Provider>
           {page === "quotes" && (!portal || portalQuoteTab === "quotes") && (
-            <section className="card">
+            <section
+              className="card"
+              role={portal ? undefined : "tabpanel"}
+              id={portal ? undefined : "sales-document-list"}
+              aria-labelledby={portal ? undefined : "sales-tab-quotes"}
+            >
               {table(
                 [
                   T("报价 / 版本", "Quotation / Version"),
@@ -2935,6 +3031,26 @@ function Session({ end }: { end: () => void }) {
                     <strong>
                       {q.id}
                       <small className="sub">V{q.revision}</small>
+                      {!portal &&
+                        q.inquiry &&
+                        rows("inquiries").some((i) => i.id === q.inquiry) && (
+                          <button
+                            type="button"
+                            className="link"
+                            onClick={() => {
+                              go("inquiries", "all");
+                              setQuery(q.inquiry);
+                              setAux({
+                                kind: "inquiries",
+                                row: rows("inquiries").find(
+                                  (i) => i.id === q.inquiry,
+                                )!,
+                              });
+                            }}
+                          >
+                            {T("来源询价", "Source request")} {q.inquiry}
+                          </button>
+                        )}
                     </strong>,
                     portal ? (
                       <>
@@ -2972,7 +3088,12 @@ function Session({ end }: { end: () => void }) {
                     </>,
                     q.valid,
                     <div className="actions">
-                      {btn(T("查看详情", "View details"), () => setDetail(q))}
+                      {btn(T("查看详情", "View details"), () =>
+                        setDetail({ ...q, detailKind: "quotes" }),
+                      )}
+                      {sales &&
+                        q.status === "draft" &&
+                        btn(T("编辑草稿", "Edit draft"), () => quote(q))}
                       {user.role === "owner" &&
                         q.status === "draft" &&
                         btn(T("整柜核价", "Container pricing"), () =>
@@ -3405,106 +3526,6 @@ function Session({ end }: { end: () => void }) {
               />
             </React.Suspense>
           )}
-          {page === "rates" && (
-            <>
-              <div className="notice-box">
-                {T(
-                  "参考汇率供草稿核价。已提交的单据沿用锁定版本。",
-                  "Use reference rates for drafts. Submitted documents keep their locked version.",
-                )}
-              </div>
-              <section className="card section-gap">
-                {table(
-                  [
-                    T("版本 / 来源", "Version / source"),
-                    "USD → CNY",
-                    T("数据日期", "Rate date"),
-                    T("记录时间", "Recorded at"),
-                    T("确认人", "Confirmed by"),
-                    T("操作", "Actions"),
-                  ],
-                  filtered("rates")
-                    .slice()
-                    .reverse()
-                    .map((r) => [
-                      <>
-                        {r.id}
-                        <small className="sub">
-                          {r.source}
-                          {r.simulated ? T(" · 模拟", " · Simulated") : ""}
-                          {r.invalid
-                            ? T(
-                                " · 数据日期异常（不可采用）",
-                                " · Invalid date",
-                              )
-                            : ""}
-                        </small>
-                      </>,
-                      <strong>{r.rate}</strong>,
-                      r.date,
-                      displayTime(r.fetchedAt, en),
-                      r.confirmedBy
-                        ? rows("salesDirectory").find(
-                            (s) => s.id === r.confirmedBy,
-                          )?.name || r.confirmedBy
-                        : "—",
-                      finance && !r.invalid
-                        ? btn(T("管理确认采用", "Confirm rate"), () =>
-                            openForm(
-                              T("确认参考汇率", "Confirm reference rate"),
-                              [
-                                {
-                                  key: "reason",
-                                  label: T(
-                                    "确认原因",
-                                    "Reason for confirmation",
-                                  ),
-                                },
-                              ],
-                              "fx-confirm",
-                              { id: r.id },
-                            ),
-                          )
-                        : "—",
-                    ]),
-                )}
-              </section>
-              {finance && (
-                <div className="section-gap">
-                  {btn(T("录入人工汇率", "Record manual rate"), () =>
-                    openForm(
-                      T("人工汇率", "Manual exchange rate"),
-                      [
-                        {
-                          key: "rate",
-                          label: "1 USD = ? CNY",
-                          type: "number",
-                        },
-                        {
-                          key: "date",
-                          label: T("数据日期", "Rate date"),
-                          type: "date",
-                          value: today(),
-                        },
-                        {
-                          key: "reason",
-                          label: T("来源 / 指定原因", "Source / reason"),
-                        },
-                      ],
-                      "fx-manual",
-                    ),
-                  )}
-                </div>
-              )}
-              {rows("settings").find((s) => s.id === "fx-status")?.error && (
-                <div className="alert error section-gap">
-                  上次查询失败：
-                  {rows("settings").find((s) => s.id === "fx-status")?.error}
-                  ；已保留旧值。
-                </div>
-              )}
-            </>
-          )}
           {page === "contracts" && sales && (
             <div className="section-gap">
               {orderOptions.length ? (
@@ -3921,7 +3942,7 @@ function Session({ end }: { end: () => void }) {
           en={en}
           form={form}
           products={rows("products")}
-          rates={rows("rates")}
+
           orders={orderOptions}
           onClose={() => setForm(null)}
           onError={setError}
@@ -4169,9 +4190,7 @@ function Session({ end }: { end: () => void }) {
                 {T("当前任务", "Your current task")} ·{" "}
                 {portal
                   ? portalTitles[page]?.[en ? 1 : 0]
-                  : (navigation.find((n) => n[0] === page)?.[
-                      en ? 2 : 1
-                    ] as string)}
+                  : (title?.[en ? 2 : 1] as string)}
               </h3>
               <p>
                 {portal
@@ -4311,22 +4330,22 @@ function Session({ end }: { end: () => void }) {
                 ])}
               />
               <p>{aux.row.note}</p>
-              {portal &&
-                rows("quotes")
-                  .filter((q) => q.inquiry === aux.row.id)
-                  .map((q) => (
-                    <button
-                      key={q.id}
-                      className="link"
-                      onClick={() => {
-                        go("quotes");
-                        setAux(null);
-                        setDetail({ ...q, detailKind: "quotes" });
-                      }}
-                    >
-                      {T("查看关联报价", "View quotation")} {q.id}
-                    </button>
-                  ))}
+              {rows("quotes")
+                .filter((q) => q.inquiry === aux.row.id)
+                .map((q) => (
+                  <button
+                    key={q.id}
+                    className="link"
+                    onClick={() => {
+                      go("quotes", "all");
+                      if (!portal) setQuery(aux.row.id);
+                      setAux(null);
+                      setDetail({ ...q, detailKind: "quotes" });
+                    }}
+                  >
+                    {T("查看关联报价", "View quotation")} {q.id}
+                  </button>
+                ))}
               {portal &&
                 aux.row.order &&
                 rows("orders").some((o) => o.id === aux.row.order) && (
@@ -4491,6 +4510,7 @@ function Session({ end }: { end: () => void }) {
                     <Pricing
                       key={detail.id + "/" + pricingReset}
                       quote={detail}
+                      referenceRate={data.referenceRate?.[0]?.rate}
                       run={runInline}
                       onDirty={setPricingDirty}
                     />

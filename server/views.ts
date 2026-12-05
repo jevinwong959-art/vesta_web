@@ -112,6 +112,8 @@ export async function searchView(u: User, query: string) {
   const q = query.trim().toLowerCase().slice(0, 200);
   if (!q) return [];
   const results = [];
+  const customers = await listData(u, "customers");
+  const accounts = new Map(customers.map((c) => [c.id, c]));
   const ships = await listData(u, "shipments");
   const access = await read((db) => rights(db, u));
   const finance = access.finance
@@ -122,11 +124,16 @@ export async function searchView(u: User, query: string) {
   for (const kind of [
     "customers",
     "products",
+    "inquiries",
     "quotes",
     "orders",
     ...finance,
   ]) {
-    for (const row of await listData(u, kind)) {
+    for (const row of kind === "customers"
+      ? customers
+      : await listData(u, kind)) {
+      const account =
+        kind === "inquiries" ? accounts.get(row.customer) : undefined;
       if (
         [
           row.id,
@@ -144,6 +151,9 @@ export async function searchView(u: User, query: string) {
           row.poNumber,
           row.invoiceNumber,
           row.spec,
+          row.inquiry,
+          account?.name,
+          account?.en,
           row.contact,
           row.email,
           row.customerSnapshot?.name,
@@ -164,6 +174,7 @@ export async function searchView(u: User, query: string) {
             row.company ||
             row.forwarder ||
             row.sku ||
+            account?.name ||
             row.customerSnapshot?.name ||
             row.contact ||
             "",

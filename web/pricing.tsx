@@ -19,6 +19,51 @@ export function quantitySummary(items: any[], en = false): string {
 export const productPrice = (p: any, currency: string): number | null =>
   currency === "USD" ? (p?.usd ?? null) : (p?.price ?? null);
 
+type ReferenceRate = {
+  id?: string | null;
+  rate?: string | number | null;
+  date?: string | null;
+  source?: string | null;
+  simulated?: boolean;
+  stale?: boolean;
+  updateFailed?: boolean;
+};
+
+export function TodayRate({ rate, en }: { rate?: ReferenceRate; en: boolean }) {
+  const T = (zh: string, english: string) => (en ? english : zh);
+  const hasValue =
+    !!rate?.date && Number.isFinite(Number(rate.rate)) && Number(rate.rate) > 0;
+  const status = [
+    rate?.simulated && T("模拟", "Simulated"),
+    rate?.stale && T("历史参考", "Older rate"),
+    rate?.updateFailed && T("更新失败", "Update failed"),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <div className="today-rate" title={rate?.source || undefined}>
+      <span className="rate-caption">
+        {T("今日汇率", "Today's FX")}
+        {hasValue && (
+          <>
+            {" "}
+            · {T("数据日期", "Rate date")}{" "}
+            <time dateTime={rate?.date ?? undefined}>{rate?.date}</time>
+          </>
+        )}
+      </span>
+      <span className="rate-value">
+        <strong>
+          {hasValue
+            ? `1 USD = ${rate?.rate} CNY`
+            : T("暂无汇率数据", "Rate unavailable")}
+        </strong>
+        {status && <small>{status}</small>}
+      </span>
+    </div>
+  );
+}
+
 export function PricingNote({
   product,
   en,
@@ -28,69 +73,12 @@ export function PricingNote({
   en: boolean;
   currency?: string;
 }) {
-  const fx = product?.pricingFx;
-  const T = (a: string, b: string) => (en ? b : a);
   return (
-    <div className="notice-box pricing-note">
-      <div role="status">
-        {T("参考价格", "Reference prices")} · {currency}{" "}
-        {fx ? (
-          <>
-            {fx.simulated && (
-              <strong>
-                {T(
-                  "模拟汇率 · 非真实行情。",
-                  "SIMULATED RATE · Not live market data.",
-                )}{" "}
-              </strong>
-            )}
-            {T("汇率日期", "Rate date")} {fx.date}.
-            {fx.stale && (
-              <strong>
-                {" "}
-                {T(
-                  "汇率已超过7天，请在正式核价前核实。",
-                  "Rate older than 7 days; verify before quoting.",
-                )}
-              </strong>
-            )}
-            {fx.updateFailed && (
-              <span>
-                {" "}
-                {T(
-                  "自动查询失败，暂用最近可用版本。",
-                  "Automatic update failed; using the last available version.",
-                )}
-              </span>
-            )}
-          </>
-        ) : (
-          T(
-            "没有有效汇率，美元价暂不可用；人民币价可正常查看。",
-            "No valid exchange rate. USD prices unavailable; CNY prices remain available.",
-          )
-        )}
-      </div>
-      <details>
-        <summary>
-          {T("汇率与价格说明", "Exchange rate & pricing details")}
-        </summary>
-        <p>
-          {fx && (
-            <>
-              {T("来源", "Source")}: {fx.source} · 1 USD = {fx.rate} CNY.{" "}
-              {T(
-                "美元价 = 人民币标准价 ÷ 汇率，保留两位小数。",
-                "USD = CNY base price ÷ rate, rounded to two decimals.",
-              )}{" "}
-            </>
-          )}
-          {T(
-            "已保存报价和订单沿用各自币种及锁定汇率。",
-            "Saved quotations and orders keep their own currency and locked rate.",
-          )}
-        </p>
-      </details>
-    </div>
+    <p className="reference-price-caption">
+      {en ? "Reference prices" : "参考价格"} · {currency}
+      {currency === "USD" && !product?.pricingFx && (
+        <> · {en ? "USD price unavailable" : "暂无美元参考价"}</>
+      )}
+    </p>
   );
 }

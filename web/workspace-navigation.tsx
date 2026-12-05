@@ -28,10 +28,10 @@ const groups = [
   },
   {
     id: "sales",
-    zh: "销售与履约",
-    en: "Sales & fulfillment",
+    zh: "销售与订单",
+    en: "Sales & orders",
     icon: Truck,
-    pages: ["inquiries", "quotes", "orders", "contracts", "freight"],
+    pages: ["quotes", "orders", "contracts"],
   },
   {
     id: "products",
@@ -45,7 +45,7 @@ const groups = [
     zh: "资金与结算",
     en: "Finance & settlement",
     icon: Wallet,
-    pages: ["receipts", "finance", "commissions", "rates"],
+    pages: ["receipts", "finance", "freight", "commissions"],
   },
   {
     id: "system",
@@ -84,9 +84,13 @@ export function WorkspaceNavigation({
   const [expanded, setExpanded] = useState<string[]>(() =>
     read(key + "-groups"),
   );
-  const [favorites, setFavorites] = useState<string[]>(() =>
-    read(key + "-favorites"),
-  );
+  const [favorites, setFavorites] = useState<string[]>(() => [
+    ...new Set(
+      read(key + "-favorites").map((id) =>
+        id === "inquiries" ? "quotes" : id,
+      ),
+    ),
+  ]);
   useEffect(() => {
     try {
       localStorage.setItem(key + "-groups", JSON.stringify(expanded));

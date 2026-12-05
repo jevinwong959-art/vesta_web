@@ -13,15 +13,23 @@ import { SMTPServer } from "smtp-server";
 import { startDatabase } from "../scripts/database.mjs";
 
 async function navigate(page, name) {
+  const salesTab = ["询价申请", "报价管理"].includes(name) ? name : undefined;
+  const pageName = salesTab ? "询价与报价" : name;
   const nav = page.locator("#workspace-navigation");
-  const target = nav.getByRole("button", { name, exact: true });
+  const target = nav.getByRole("button", { name: pageName, exact: true });
   if (!(await target.isVisible())) {
     const group = nav.locator(".workspace-nav-group").filter({
-      has: page.getByRole("button", { name, exact: true, includeHidden: true }),
+      has: page.getByRole("button", {
+        name: pageName,
+        exact: true,
+        includeHidden: true,
+      }),
     });
     await group.locator(".group-toggle").click();
   }
   await target.click();
+  if (salesTab)
+    await page.getByRole("tab", { name: salesTab, exact: true }).click();
 }
 
 async function verifyCataloguePreview(staff, originalPage, expectedSkus = []) {
@@ -590,7 +598,24 @@ test(
         .getByRole("button", { name: "查看" })
         .click();
       await owner.getByText(/未付 20.00/).waitFor();
-      await nav(owner, "海运与费用");
+      await nav(owner, "海运费");
+      const financeGroup = owner.locator(".workspace-nav-group").filter({
+        has: owner.getByRole("button", { name: "资金与结算", exact: true }),
+      });
+      await financeGroup
+        .getByRole("button", { name: "海运费", exact: true })
+        .waitFor();
+      assert.equal(
+        await owner
+          .locator("#workspace-navigation")
+          .getByRole("button", {
+            name: "参考汇率",
+            exact: true,
+            includeHidden: true,
+          })
+          .count(),
+        0,
+      );
       await button(owner, "登记或编辑海运费").click();
       const voyage = owner.locator("form.trade-form");
       for (const [label, value] of [
@@ -654,10 +679,39 @@ test(
       await employee.locator('select[name="freight"]').selectOption("yes");
       await employee.getByRole("button", { name: "保存", exact: true }).click();
       await employee.getByText("仅本人经手的海运费").waitFor();
+      const freightManager = await page();
+      await login(freightManager, "supervisor");
+      await nav(freightManager, "海运费");
+      const delegatedFinance = freightManager
+        .locator(".workspace-nav-group")
+        .filter({
+          has: freightManager.getByRole("button", {
+            name: "资金与结算",
+            exact: true,
+          }),
+        });
+      await delegatedFinance
+        .getByRole("button", { name: "海运费", exact: true })
+        .waitFor();
+      assert.equal(
+        await delegatedFinance
+          .getByRole("button", { name: "供应商应付", includeHidden: true })
+          .count(),
+        0,
+      );
+      await freightManager
+        .getByText("还没有海运费记录。", { exact: true })
+        .waitFor();
+      assert.equal(await freightManager.locator(".ocean-record").count(), 0);
       await employee.getByRole("button", { name: "编辑授权" }).click();
       await employee.locator('select[name="freight"]').selectOption("no");
       await employee.getByRole("button", { name: "保存", exact: true }).click();
       await employee.getByText("无财务或货代授权").waitFor();
+      await refresh(freightManager);
+      await delegatedFinance
+        .getByRole("button", { name: "海运费", exact: true })
+        .waitFor({ state: "detached" });
+      await freightManager.context().close();
       await nav(owner, "产品与价格");
       await button(owner, "+ 新增产品").click();
       for (const [field, v] of [
@@ -758,10 +812,78 @@ test(
       await button(purchase, "确认使用 CNY").click();
       await purchase.getByText(/参考价格 · CNY/).waitFor();
       await button(buyer, "提交申请").click();
+      await buyer.getByText(/申请 .+ 已提交，等待销售处理/).waitFor();
       await refresh(sales);
       await nav(sales, "询价申请");
+      const sourceRequest = (
+        await sales
+          .getByRole("tabpanel", { name: "询价申请" })
+          .locator("tbody tr")
+          .filter({ has: button(sales, "创建报价") })
+          .first()
+          .locator("td")
+          .first()
+          .innerText()
+      ).trim();
+      assert.equal(
+        await sales
+          .locator("#workspace-navigation [aria-current=page]")
+          .innerText(),
+        "询价与报价",
+      );
       await button(sales, "创建报价").first().click();
+      const sourceCustomer = sales.locator(".quote-editor").getByLabel(/^客户/);
+      await sourceCustomer.waitFor();
+      assert.equal(await sourceCustomer.locator("option").count(), 1);
       await save(sales);
+      const quotations = sales.getByRole("tabpanel", { name: "报价管理" });
+      await quotations
+        .getByRole("button", { name: "来源询价 " + sourceRequest })
+        .waitFor();
+      assert.equal(
+        await sales.getByLabel("搜索", { exact: true }).inputValue(),
+        sourceRequest,
+      );
+      await quotations
+        .getByRole("button", { name: "来源询价 " + sourceRequest })
+        .click();
+      await sales
+        .getByRole("dialog")
+        .getByRole("button", { name: /^查看关联报价/ })
+        .click();
+      await sales.getByRole("heading", { name: /报价详情/ }).waitFor();
+      await sales
+        .getByRole("dialog")
+        .getByRole("button", { name: "关闭", exact: true })
+        .last()
+        .click();
+      await sales.getByRole("tab", { name: "报价管理", exact: true }).focus();
+      await sales.keyboard.press("Home");
+      await sales.getByRole("tabpanel", { name: "询价申请" }).waitFor();
+      await sales.keyboard.press("End");
+      await quotations.waitFor();
+      await button(sales, "全局检索").click();
+      await sales.getByLabel("全局搜索").fill(sourceRequest);
+      await button(sales, "搜索").click();
+      const requestSearch = sales
+        .locator("section")
+        .filter({ has: sales.getByRole("heading", { name: /^询价申请 ·/ }) });
+      await button(requestSearch, "查看").click();
+      assert.equal(
+        await sales
+          .locator("#sales-tab-inquiries")
+          .getAttribute("aria-selected"),
+        "true",
+      );
+      await sales
+        .getByRole("dialog")
+        .getByRole("button", { name: /^查看关联报价/ })
+        .click();
+      await sales
+        .getByRole("dialog")
+        .getByRole("button", { name: "关闭", exact: true })
+        .last()
+        .click();
       await refresh(owner);
       await nav(owner, "报价管理");
       await button(owner, "整柜核价").first().click();
@@ -769,6 +891,15 @@ test(
         .locator("details.trade-panel")
         .filter({ hasText: "整柜核价与内部 Excel" });
 
+      const pricingReference = await (
+        await owner.request.get(origin + "/api/v1/reference-rate")
+      ).json();
+      assert.equal(
+        await costPanel
+          .getByLabel("报价换算 CNY／USD", { exact: true })
+          .inputValue(),
+        pricingReference.rate || "",
+      );
       const cartons = costPanel.getByLabel("箱数", { exact: true });
       const packing = costPanel.getByLabel("每箱件数", { exact: true });
       const units = Number(await cartons.inputValue());
@@ -1022,6 +1153,7 @@ test(
       await button(buyer, "提交申请").click();
       await refresh(sales);
       await nav(sales, "询价申请");
+      await sales.getByLabel("搜索", { exact: true }).fill("");
       await button(sales, "创建报价").click();
       await save(sales);
       await nav(sales, "报价管理");

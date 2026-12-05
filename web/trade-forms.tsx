@@ -191,7 +191,11 @@ type HeaderInputs = {
   margin: string;
   usdRate: string;
 };
-function initialHeader(q: Entry, snapshot?: Entry): HeaderInputs {
+function initialHeader(
+  q: Entry,
+  snapshot?: Entry,
+  referenceRate?: string,
+): HeaderInputs {
   return {
     settings: Object.fromEntries(
       headerKeys.map((k) => [
@@ -200,15 +204,19 @@ function initialHeader(q: Entry, snapshot?: Entry): HeaderInputs {
       ]),
     ) as QuoteSettings,
     margin: String(snapshot?.margin ?? ""),
-    usdRate: q.currency === "USD" ? "1" : String(snapshot?.usdRate ?? ""),
+    usdRate:
+      q.currency === "USD"
+        ? "1"
+        : String(snapshot?.usdRate ?? referenceRate ?? ""),
   };
 }
 type DraftProps = {
   quote: Entry;
+  referenceRate?: string;
   run: Execute;
   onDirty: (changed: boolean) => void;
 };
-export function Pricing({ quote, run, onDirty }: DraftProps) {
+export function Pricing({ quote, run, onDirty, referenceRate }: DraftProps) {
   const T = useTradeLanguage();
   const editable = quote.status === "draft";
   return (
@@ -220,6 +228,7 @@ export function Pricing({ quote, run, onDirty }: DraftProps) {
         <PricingDraft
           key={pricingBasis(quote)}
           quote={quote}
+          referenceRate={referenceRate}
           run={run}
           onDirty={onDirty}
         />
@@ -290,14 +299,14 @@ function SavedPricing({ snapshot }: { snapshot?: Entry }) {
     </details>
   );
 }
-function PricingDraft({ quote: q, run, onDirty }: DraftProps) {
+function PricingDraft({ quote: q, run, onDirty, referenceRate }: DraftProps) {
   const T = useTradeLanguage();
   const snapshots = q.containerPricing || {};
   const savedRows = q.items
     .map((i: Entry) => snapshots[i.product])
     .filter(Boolean);
   const [head, setHead] = useState(() =>
-    initialHeader(q, q.containerPricingHead || savedRows[0]),
+    initialHeader(q, q.containerPricingHead || savedRows[0], referenceRate),
   );
   const [lines, setLines] = useState<Record<string, QuoteLine>>(() =>
     Object.fromEntries(
@@ -307,7 +316,7 @@ function PricingDraft({ quote: q, run, onDirty }: DraftProps) {
           ...blankQuoteLine,
           packing: "1",
           quantity: String(i.qty),
-          exchange: String(q.fx?.rate ?? ""),
+          exchange: String(q.fx?.rate ?? referenceRate ?? ""),
           ...snapshots[i.product]?.line,
           product: i.name,
           code: i.sku,
