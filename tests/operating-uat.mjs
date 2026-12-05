@@ -863,6 +863,9 @@ test(
       await login(previousSeller, "seller");
       await button(sellerRecord, "重置密码").click();
       const adminReset = owner.getByRole("dialog", { name: "重置密码" });
+      await owner.waitForFunction(
+        () => document.activeElement?.id === "account-new-password",
+      );
       assert.equal(
         await adminReset.getByLabel("当前密码", { exact: true }).count(),
         0,
@@ -1582,6 +1585,9 @@ test(
       await button(resetPage, "账号菜单").click();
       await button(resetPage, "修改密码").click();
       const changeDialog = resetPage.getByRole("dialog", { name: "修改密码" });
+      await resetPage.waitForFunction(
+        () => document.activeElement?.id === "account-current-password",
+      );
       const currentInput = changeDialog.getByLabel("当前密码", { exact: true });
       const newInput = changeDialog.getByLabel("新密码", { exact: true });
       const savePassword = button(changeDialog, "保存新密码");

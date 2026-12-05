@@ -34,7 +34,7 @@ export function ModalAccess() {
         if (next && !prior.has(next)) {
           prior.set(next, document.activeElement as HTMLElement);
           next.tabIndex = -1;
-          next.focus();
+          if (!next.contains(document.activeElement)) next.focus();
         } else if (top) {
           const old = prior.get(top);
           if (
