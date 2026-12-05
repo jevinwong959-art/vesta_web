@@ -1,4 +1,5 @@
 import { productCopy } from "./product-copy";
+import { remittanceStatus } from "./remittance-status";
 import "reflect-metadata";
 import { tradeErrorDetails, TradeFieldError } from "./trade-errors";
 import "dotenv/config";
@@ -1025,7 +1026,10 @@ class Api {
           return (
             (!req.query.company || r.company === req.query.company) &&
             (!req.query.currency || r.currency === req.query.currency) &&
-            (!status || paidState === status) &&
+            (!status ||
+              (kind === "remittances"
+                ? remittanceStatus(r.amount, r.unallocated)
+                : paidState) === status) &&
             JSON.stringify(r).toLowerCase().includes(q)
           );
         })

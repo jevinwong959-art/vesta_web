@@ -33,6 +33,7 @@ export function TradeForm({
   onEdit,
   canSave,
   validate,
+  externalFormId,
 }: {
   title: string;
   fields: Field[];
@@ -43,6 +44,7 @@ export function TradeForm({
   onEdit?: (form: HTMLFormElement, name: string) => void;
   canSave?: (values: Entry) => boolean;
   validate?: (values: Entry) => TradeError | null;
+  externalFormId?: string;
 }) {
   const T = useTradeLanguage();
   const [current, setCurrent] = useState<Entry | null>(null);
@@ -50,11 +52,17 @@ export function TradeForm({
     [submittedError, setError] = useState<TradeError | null>(null),
     [done, setDone] = useState(false);
   const feedbackId = React.useId();
+  const feedbackRef = React.useRef<HTMLSpanElement>(null);
   const error =
     submittedError ?? (!done && current && validate ? validate(current) : null);
   const fieldError = fields.some((f) => f.key === error?.field);
   const feedback = error && (
-    <span role="alert" id={feedbackId}>
+    <span
+      role="alert"
+      id={feedbackId}
+      ref={feedbackRef}
+      tabIndex={externalFormId ? -1 : undefined}
+    >
       {errorText(error, T)}
     </span>
   );
@@ -67,10 +75,13 @@ export function TradeForm({
     if (submittedError?.field) {
       const field = formRef.current?.elements.namedItem(submittedError.field);
       if (field instanceof HTMLElement) field.focus();
+    } else if (externalFormId && submittedError) {
+      feedbackRef.current?.focus();
     }
-  }, [submittedError]);
+  }, [externalFormId, submittedError]);
   return (
     <form
+      id={externalFormId}
       ref={formRef}
       className="trade-form"
       onChange={(e) => {
@@ -107,7 +118,7 @@ export function TradeForm({
         }
       }}
     >
-      <h3>{title}</h3>
+      {!externalFormId && <h3>{title}</h3>}
       <div className="trade-fields">
         {fields.map((f) => (
           <div className="trade-field" key={f.key}>
@@ -172,16 +183,20 @@ export function TradeForm({
       </div>
       {children}
       {preview && current && preview(current)}
-      <div className="trade-form-actions">
-        <button
-          className="btn primary"
-          disabled={busy || (!!canSave && (!current || !canSave(current)))}
-        >
-          {busy ? T("正在保存…", "Saving…") : (submit ?? T("保存", "Save"))}
-        </button>
-        {!fieldError && feedback}
-        {done && <span role="status">{T("已完成", "Saved")}</span>}
-      </div>
+      {externalFormId ? (
+        !fieldError && feedback
+      ) : (
+        <div className="trade-form-actions">
+          <button
+            className="btn primary"
+            disabled={busy || (!!canSave && (!current || !canSave(current)))}
+          >
+            {busy ? T("正在保存…", "Saving…") : (submit ?? T("保存", "Save"))}
+          </button>
+          {!fieldError && feedback}
+          {done && <span role="status">{T("已完成", "Saved")}</span>}
+        </div>
+      )}
     </form>
   );
 }

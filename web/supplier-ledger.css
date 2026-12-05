@@ -1,0 +1,250 @@
+@media screen {
+  .supplier-tab-panel {
+    display: grid;
+    gap: 20px;
+    min-width: 0;
+  }
+  .supplier-table {
+    table-layout: auto;
+  }
+  .supplier-table td {
+    vertical-align: middle;
+  }
+  .supplier-table td small {
+    display: block;
+    color: var(--muted);
+    font-size: 12px;
+    line-height: 1.5;
+    margin-top: 3px;
+    overflow-wrap: anywhere;
+  }
+  .supplier-record-id {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .supplier-record-id input[type="checkbox"] {
+    margin: 0;
+    width: 16px;
+    height: 16px;
+    min-height: 0;
+    flex: none;
+    accent-color: var(--ledger-accent);
+  }
+  .supplier-record-link,
+  .supplier-account-link,
+  .supplier-clear-scope {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    text-align: start;
+    color: var(--ledger-accent);
+    background: transparent;
+    border: none;
+    padding: 5px 0;
+    line-height: 1.4;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+  }
+  .supplier-record-link span {
+    min-width: 0;
+  }
+  .supplier-record-link svg {
+    flex: none;
+  }
+  .supplier-record-link[aria-expanded="true"] svg,
+  .supplier-statement[open] summary svg {
+    transform: rotate(180deg);
+  }
+  .supplier-record-link:hover strong,
+  .supplier-account-link:hover,
+  .supplier-clear-scope:hover {
+    text-decoration: underline;
+  }
+  .supplier-badge {
+    display: inline-block;
+    color: #465a68;
+    background: #edf1f4;
+    border-radius: 4px;
+    padding: 3px 7px;
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .supplier-badge[data-state="部分付款"],
+  .supplier-badge[data-state="partial"] {
+    color: #785520;
+    background: #fcf2df;
+  }
+  .supplier-badge[data-state="已付"],
+  .supplier-badge[data-state="allocated"] {
+    color: #2e6548;
+    background: #eaf4ed;
+  }
+  .supplier-table [data-money] {
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .supplier-detail-body {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 18px 28px;
+    padding-block: 6px;
+  }
+  .supplier-record-detail {
+    background: #f5f9f8;
+  }
+  .supplier-detail-body > section {
+    min-width: 0;
+  }
+  .supplier-detail-body h3 {
+    margin: 0 0 8px;
+    color: var(--ledger-ink);
+    font-size: 14px;
+  }
+  .supplier-detail-body p {
+    color: var(--muted);
+    margin: 5px 0;
+    overflow-wrap: anywhere;
+  }
+  .supplier-detail-body dl {
+    display: grid;
+    gap: 5px;
+    margin: 0 0 12px;
+  }
+  .supplier-detail-body dl > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+  .supplier-detail-body dt {
+    overflow-wrap: anywhere;
+  }
+  .supplier-detail-body dd {
+    margin: 0;
+    text-align: end;
+  }
+  .supplier-detail-body :is(input, a) {
+    max-width: 100%;
+  }
+  .supplier-detail-body input[type="file"] {
+    display: block;
+  }
+  .supplier-selection {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 12px var(--ledger-gutter);
+    background: var(--ledger-faint);
+    border-top: 1px solid var(--line);
+  }
+  .supplier-selection strong {
+    flex: 1 1 220px;
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .supplier-empty p {
+    margin: 0;
+  }
+  .supplier-empty button {
+    margin-top: 12px;
+  }
+  .supplier-statement {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    overflow: clip;
+  }
+  .supplier-statement summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 15px var(--ledger-gutter);
+    cursor: pointer;
+    color: var(--ledger-ink);
+    font-size: 15px;
+    font-weight: 600;
+  }
+  .supplier-statement summary::-webkit-details-marker {
+    display: none;
+  }
+  .supplier-statement summary svg {
+    color: var(--muted);
+  }
+  .supplier-statement :is(th, td) {
+    text-align: start;
+    font-size: 13px;
+    border-top: 1px solid var(--line);
+    padding: 10px 15px;
+  }
+  .supplier-statement th {
+    color: var(--muted);
+    background: var(--surface-soft);
+    font-weight: 550;
+  }
+  .supplier-statement [data-money] {
+    text-align: end;
+  }
+  .supplier-clear-scope {
+    justify-self: start;
+    font-size: 13px;
+  }
+
+  @container (max-width: 760px) {
+    .supplier-tab-panel {
+      gap: 14px;
+    }
+    .supplier-table,
+    .supplier-table tbody {
+      display: block;
+    }
+    .supplier-table thead {
+      position: absolute;
+      clip-path: inset(50%);
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+    }
+    .supplier-record,
+    .supplier-statement-row {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 10px 16px;
+      padding: 14px var(--ledger-gutter);
+      border-top: 1px solid var(--line);
+    }
+    .supplier-ledger
+      .supplier-table
+      :is(.supplier-record, .supplier-statement-row)
+      td {
+      display: block;
+      border: 0;
+      padding: 0;
+      text-align: start;
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+    .supplier-record td::before,
+    .supplier-statement-row td::before {
+      content: attr(data-label);
+      display: block;
+      font-size: 11px;
+      color: var(--muted);
+      margin-bottom: 3px;
+    }
+    .supplier-table .supplier-record-id {
+      gap: 6px;
+    }
+    .supplier-record-link {
+      padding: 0;
+    }
+    .supplier-record-detail,
+    .supplier-record-detail > td {
+      display: block;
+    }
+    .supplier-detail-body {
+      grid-template-columns: 1fr;
+    }
+  }
+}

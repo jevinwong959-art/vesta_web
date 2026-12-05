@@ -2263,6 +2263,15 @@ test("supplier prepayments, later allocation, itemized freight and independent e
   };
   const remittance = await act("owner", "remittance-create", base);
   assert.equal(remittance.unallocated, 175);
+  async function exportedTransfers(status) {
+    const params = new URLSearchParams({ company, currency: "USD", status });
+    const response = await fetch(url + "export/remittances?" + params, {
+      headers: { Cookie: users.owner.cookie },
+    });
+    assert.equal(response.status, 200);
+    return (await response.text()).split("\r\n").slice(1);
+  }
+  assert.equal((await exportedTransfers("unallocated")).length, 1);
   async function invoice(invoice, amount, currency = "USD") {
     return act("owner", "bill-create", {
       company,
@@ -2349,7 +2358,12 @@ test("supplier prepayments, later allocation, itemized freight and independent e
     amount: 60,
     allocations: [{ id: oldBill.id, amount: 60 }],
   };
-  await act("owner", "remittance-create", secondWire);
+  const settledTransfer = await act("owner", "remittance-create", secondWire);
+  const fullyApplied = await exportedTransfers("allocated");
+  assert.equal(fullyApplied.length, 1);
+  assert(fullyApplied[0].startsWith('"' + settledTransfer.id + '",'));
+  assert.equal((await exportedTransfers("partial")).length, 2);
+  assert.deepEqual(await exportedTransfers("unallocated"), []);
   assert.equal(
     (await request("owner", "detail/bills/" + oldBill.id)).paid,
     100,

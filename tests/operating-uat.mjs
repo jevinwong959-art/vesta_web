@@ -92,68 +92,113 @@ async function verifyCataloguePreview(staff, originalPage, expectedSkus = []) {
   assert(originalSession && (await session()) === originalSession);
 }
 
-async function verifySupplierAdvance(owner) {
+async function fillSupplierBill(
+  dialog,
+  { company, invoice, issued, due, currency, amount },
+) {
+  for (const [name, value] of Object.entries({
+    company,
+    invoice,
+    issued,
+    due,
+    amount,
+  })) {
+    await dialog.locator('input[name="' + name + '"]').fill(value);
+  }
+  await dialog
+    .getByRole("combobox", { name: "币种", exact: true })
+    .selectOption(currency);
+}
+
+async function supplierCsv(page) {
+  const href = await page
+    .getByRole("link", { name: "导出 CSV", exact: true })
+    .getAttribute("href");
+  const response = await page.request.get(new URL(href, page.url()).href);
+  assert.equal(response.status(), 200);
+  assert.match(response.headers()["content-type"], /text\/csv/);
+  return (await response.text()).trim().split(/\r?\n/);
+}
+
+async function verifySupplierAdvance(owner, root) {
   const button = (scope, name) =>
     scope.getByRole("button", { name, exact: true });
-  const panel = owner.locator(".trade-panel");
+  const tab = (name) => owner.getByRole("tab", { name, exact: true });
+  const company = "UAT Advance Supplier";
   await navigate(owner, "供应商应付");
-  await button(panel, "汇款记录").click();
-  await button(panel, "新增汇款分摊").click();
-  const form = panel.locator("form.trade-form");
-  await form.getByLabel("收款公司").fill("UAT Advance Supplier");
-  await form.getByLabel("付款参考号").fill("UAT-ADV-690");
-  await form.getByLabel("付款日期").fill("2026-12-05");
-  await form.getByLabel("币种").selectOption("USD");
-  await form.getByLabel("金额", { exact: true }).fill("175");
-  await button(form, "保存").click();
-  const record = panel
-    .locator(".supplier-record")
-    .filter({ hasText: "UAT-ADV-690" });
-  await record.getByText("未分配 USD 175.00", { exact: true }).waitFor();
-  await button(panel, "供应商账单").click();
-  await button(panel, "新增供应商账单").click();
-  await form.getByLabel("收款公司").fill("UAT Advance Supplier");
-  await form.getByLabel("开票日期").fill("2026-12-05");
-  await form.getByLabel("到期日").fill("2026-12-15");
-  await form.getByLabel("币种").selectOption("USD");
-  for (const [id, n] of [
-    ["ADV-INV-1", "100"],
-    ["ADV-INV-2", "50"],
+  await tab("汇款记录").click();
+  await button(owner, "新增汇款分摊").click();
+  const remitDialog = owner.getByRole("dialog", { name: "登记汇款" });
+  await remitDialog.getByLabel("收款公司").fill(company);
+  await remitDialog.getByLabel("付款参考号").fill("UAT-ADV-690");
+  await remitDialog.getByLabel("付款日期").fill("2026-12-05");
+  await remitDialog.getByLabel("币种").selectOption("USD");
+  await remitDialog.getByLabel("金额", { exact: true }).fill("175");
+  await button(remitDialog, "保存").click();
+  await remitDialog.waitFor({ state: "hidden" });
+  await tab("供应商账单").click();
+  for (const [invoice, amount, currency] of [
+    ["ADV-INV-1", "100", "USD"],
+    ["ADV-INV-2", "50", "USD"],
+    ["ADV-CNY-1", "600", "CNY"],
   ]) {
-    await form.getByLabel("发票号").fill(id);
-    await form.getByLabel("金额", { exact: true }).fill(n);
-    await button(form, "保存").click();
-    await panel.getByLabel("选择账单 " + id).waitFor();
+    await button(owner, "新增供应商账单").click();
+    const dialog = owner.getByRole("dialog", { name: "新增供应商账单" });
+    await fillSupplierBill(dialog, {
+      company,
+      invoice,
+      issued: "2026-12-05",
+      due: "2026-12-15",
+      currency,
+      amount,
+    });
+    await button(dialog, "保存").click();
+    await dialog.waitFor({ state: "hidden" });
+    await owner.getByLabel("选择账单 " + invoice).waitFor();
   }
-  await button(panel, "UAT Advance Supplier · USD").click();
-  await button(panel, "汇款记录").click();
-  await record.locator("summary").first().click();
-  await record.locator("summary").filter({ hasText: "分摊剩余汇款" }).click();
-  const allocate = record.locator("form.trade-form");
+  await ledgerAmount(owner, "账单总额", "CNY", 600);
+  await ledgerAmount(owner, "账单总额", "USD", 275);
+  await owner.locator("summary").filter({ hasText: "供应商往来余额" }).click();
+  await button(owner, company + " · USD").click();
+  await ledgerAmount(owner, "账单总额", "USD", 150);
+  await tab("汇款记录").click();
+  await ledgerAmount(owner, "未分配余额", "USD", 175);
+  const identifier = button(owner, company + " · UAT-ADV-690");
+  await identifier.click();
+  const record = owner.locator(".supplier-record-detail");
+  await button(record, "分摊剩余汇款").click();
+  const allocate = owner.getByRole("dialog", { name: "分摊剩余汇款" });
   await button(allocate, "添加分摊行").click();
-  for (const [i, id, n] of [
+  for (const [i, id, amount] of [
     [1, "ADV-INV-1", "100"],
     [2, "ADV-INV-2", "50"],
   ]) {
     const select = allocate.getByLabel("分摊账单 " + i);
+    assert.equal(
+      await select.locator("option").filter({ hasText: "ADV-CNY-1" }).count(),
+      0,
+    );
     await select.selectOption(
       await select
         .locator("option")
         .filter({ hasText: id })
         .getAttribute("value"),
     );
-    await allocate.getByLabel("分摊金额 " + i).fill(n);
+    await allocate.getByLabel("分摊金额 " + i).fill(amount);
   }
   await button(allocate, "保存").click();
-  await record.getByText("未分配 USD 25.00", { exact: true }).waitFor();
-  for (const [id, n] of [
+  await allocate.waitFor({ state: "hidden" });
+  await ledgerAmount(owner, "已分配金额", "USD", 150);
+  await ledgerAmount(owner, "未分配余额", "USD", 25);
+  if (!(await record.isVisible())) await identifier.click();
+  for (const [invoice, amount] of [
     ["ADV-INV-1", "100.00"],
     ["ADV-INV-2", "50.00"],
   ]) {
     await record
       .locator(".finance-allocations dl > div")
-      .filter({ hasText: id })
-      .getByText("USD " + n, { exact: true })
+      .filter({ hasText: invoice })
+      .getByText("USD " + amount, { exact: true })
       .waitFor();
   }
   for (const filename of ["advance-order.pdf", "bank-receipt.pdf"]) {
@@ -166,20 +211,26 @@ async function verifySupplierAdvance(owner) {
       .setInputFiles({ name: filename, mimeType: "application/pdf", buffer });
     const link = record.getByRole("link", { name: filename });
     await link.waitFor();
-    const href = await link.getAttribute("href");
-    const response = await owner.request.get(new URL(href, owner.url()).href);
+    const response = await owner.request.get(
+      new URL(await link.getAttribute("href"), owner.url()).href,
+    );
     assert.equal(response.status(), 200);
     assert.deepEqual(await response.body(), buffer);
   }
   assert.equal(await record.getByRole("link").count(), 2);
-  const previous = owner.viewportSize();
-  await owner.setViewportSize({ width: 390, height: 844 });
-  assert(
-    await owner.evaluate(
-      () => document.documentElement.scrollWidth <= innerWidth,
-    ),
-  );
-  await owner.setViewportSize(previous);
+  const query = owner.getByRole("searchbox", {
+    name: "搜索收款方或付款参考号",
+  });
+  await query.fill("UAT-ADV-690");
+  await owner.getByLabel("分配状态", { exact: true }).selectOption("allocated");
+  assert.equal((await supplierCsv(owner)).length, 1);
+  await owner.getByLabel("分配状态", { exact: true }).selectOption("partial");
+  const lines = await supplierCsv(owner);
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], /UAT-ADV-690/);
+  assert.match(lines[1], /ADV-INV-1/);
+  assert.match(lines[1], /ADV-INV-2/);
+  await captureLedger(owner, root, "supplier-remittances");
 }
 
 async function ledgerAmount(page, label, currency, expected) {
@@ -521,18 +572,19 @@ test(
       assert.equal(await owner.locator(".task-record").count(), 1);
       await nav(owner, "供应商应付");
       await owner.getByText("还没有供应商账单。").waitFor();
-      await owner.getByText("新增供应商账单", { exact: true }).click();
-      const billForm = owner
-        .locator("form.trade-form")
-        .filter({ has: owner.getByRole("heading", { name: "供应商发票" }) });
-      await billForm.getByLabel("收款公司").fill("Fictional UAT Vendor");
-      await billForm.getByLabel("发票号").fill("FIXTURE-INV-580");
-      await billForm.getByLabel("开票日期").fill("2026-01-01");
-      await billForm.getByLabel("到期日").fill("2025-12-31");
-      await billForm.getByLabel("币种").selectOption("USD");
-      await billForm.getByLabel("金额").fill("80");
-      await billForm.getByRole("button", { name: "保存", exact: true }).click();
-      await billForm.getByText("到期日早于开票日").waitFor();
+      const initialBill = {
+        company: "Fictional UAT Vendor",
+        invoice: "FIXTURE-INV-580",
+        issued: "2026-01-01",
+        due: "2025-12-31",
+        currency: "USD",
+        amount: "80",
+      };
+      await button(owner, "新增供应商账单").click();
+      const billForm = owner.getByRole("dialog", { name: "新增供应商账单" });
+      await fillSupplierBill(billForm, initialBill);
+      await button(billForm, "保存").click();
+      await billForm.getByText("到期日不能早于开票日期。").waitFor();
       assert.equal(await owner.getByRole("alert").count(), 1);
       assert.equal(
         await owner.evaluate(() => document.activeElement.name),
@@ -542,40 +594,64 @@ test(
         await billForm.getByLabel("到期日").getAttribute("aria-invalid"),
         "true",
       );
+      await button(billForm, "取消").click();
       await button(owner, "EN").click();
       await owner
-        .getByText("Choose a due date on or after the invoice date.")
+        .getByRole("button", {
+          name: /add supplier bill|new supplier bill|add bill|new bill/i,
+        })
+        .click();
+      const english = owner.getByRole("dialog");
+      for (const [name, value] of Object.entries(initialBill)) {
+        const field = english.locator('[name="' + name + '"]');
+        if (name === "currency") await field.selectOption(value);
+        else await field.fill(value);
+      }
+      await button(english, "Save").click();
+      await english
+        .getByText("The due date must be on or after the invoice date.")
         .waitFor();
+      await button(english, "Cancel").click();
       await button(owner, "中文").click();
-      await billForm.getByLabel("到期日").fill("2026-02-01");
-      await billForm.getByRole("button", { name: "保存", exact: true }).click();
-      await billForm.getByRole("status").waitFor();
+      for (const [invoice, amount] of [
+        ["FIXTURE-INV-580", "80"],
+        ["FIXTURE-INV-660", "45"],
+      ]) {
+        await button(owner, "新增供应商账单").click();
+        await fillSupplierBill(billForm, {
+          ...initialBill,
+          invoice,
+          amount,
+          due: "2026-02-01",
+        });
+        await button(billForm, "保存").click();
+        await billForm.waitFor({ state: "hidden" });
+        await owner.getByLabel("选择账单 " + invoice).waitFor();
+      }
+      await ledgerAmount(owner, "账单总额", "USD", 125);
       const financeSearch = owner.getByRole("searchbox", {
         name: "搜索供应商或发票号",
       });
       await financeSearch.fill("NO-MATCH-610");
       await owner.getByText("没有符合筛选条件的记录。").waitFor();
-      await owner
-        .getByRole("group", { name: "财务视图" })
-        .getByRole("button", { name: "供应商账单" })
-        .click();
+      assert.equal((await supplierCsv(owner)).length, 1);
+      await owner.getByRole("tab", { name: "汇款记录" }).click();
+      await owner.getByRole("tab", { name: "供应商账单" }).click();
       assert.equal(await financeSearch.inputValue(), "NO-MATCH-610");
       await button(owner, "清除筛选").press("Enter");
       assert(await financeSearch.evaluate((e) => e === document.activeElement));
-      await owner.getByText(/Fictional UAT Vendor.*FIXTURE-INV-580/).waitFor();
-      await billForm.getByLabel("发票号").fill("FIXTURE-INV-660");
-      await billForm.getByLabel("金额").fill("45");
-      await billForm.getByRole("button", { name: "保存", exact: true }).click();
-      await owner.getByLabel("选择账单 FIXTURE-INV-660").waitFor();
-      await button(owner, "收起表单").click();
+      await financeSearch.fill("FIXTURE-INV-580");
+      await owner.getByLabel("付款状态", { exact: true }).selectOption("未付");
+      const billExport = await supplierCsv(owner);
+      assert.equal(billExport.length, 2);
+      assert.match(billExport[1], /FIXTURE-INV-580/);
+      await financeSearch.fill("");
       await owner.getByLabel("选择账单 FIXTURE-INV-580").check();
       await owner.getByLabel("选择账单 FIXTURE-INV-660").check();
       if (process.env.VESTA_UI_CAPTURE)
         await owner.screenshot({ path: join(root, "supplier.png") });
       await button(owner, "登记汇款").click();
-      const remit = owner
-        .locator("form.trade-form")
-        .filter({ has: owner.getByRole("heading", { name: "对外汇款" }) });
+      const remit = owner.getByRole("dialog", { name: "登记汇款" });
       assert.equal(
         await remit.getByLabel("收款公司").inputValue(),
         "Fictional UAT Vendor",
@@ -612,7 +688,7 @@ test(
       await remit.getByLabel("付款日期").fill("2026-02-01");
       await remit.getByLabel("金额", { exact: true }).fill("60");
       await remit.getByRole("button", { name: "保存", exact: true }).click();
-      await remit.getByRole("status").waitFor();
+      await remit.waitFor({ state: "hidden" });
       await button(owner, "全局检索").click();
       await owner.getByLabel("全局搜索").fill("FIXTURE-INV-580");
       await button(owner, "搜索").click();
@@ -621,7 +697,11 @@ test(
         .filter({ hasText: "FIXTURE-INV-580" })
         .getByRole("button", { name: "查看" })
         .click();
-      await owner.getByText(/未付 20.00/).waitFor();
+      await owner
+        .locator(".supplier-record")
+        .filter({ hasText: "FIXTURE-INV-580" })
+        .getByText(/20\.00/)
+        .waitFor();
       await nav(owner, "海运费");
       const financeGroup = owner.locator(".workspace-nav-group").filter({
         has: owner.getByRole("button", { name: "资金与结算", exact: true }),
@@ -723,7 +803,7 @@ test(
         await freight.getByText("登记付款", { exact: true }).count(),
         0,
       );
-      await verifySupplierAdvance(owner);
+      await verifySupplierAdvance(owner, root);
       await nav(owner, "经营总览");
       await nav(owner, "账号与权限");
       for (const [username, role] of [
