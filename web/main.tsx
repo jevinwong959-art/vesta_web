@@ -165,7 +165,9 @@ const portalTitles: Record<string, [string, string]> = {
 };
 import { Pricing, Identifiers } from "./trade-forms";
 import {Finance,Grants} from "./trade-finance";
+import {Commissions} from "./commissions";
 const navigation = [
+  ["commissions","提成与销售报表","Commissions & reports",Wallet],
   ["finance","应付与海运费","Payables & freight", Wallet],
   ["dashboard", "经营总览", "Overview", LayoutDashboard],
   ["customers", "客户与跟进", "Customers", Users],
@@ -336,7 +338,7 @@ function Session({ end }: { end: () => void }) {
         next.salesDirectory = await api("sales-directory");
       if (!portal) {
         const [access]=await api("data/tradeAccess");next.tradeAccess=[access];
-        next.tradeStaff=await api("trade/staff");
+        next.tradeStaff=await api("trade/staff");next.commissionSummary=await api("data/commissionSummary");next.commissionRates=await api("data/commissionRates");
         if(user.role==="owner")next.tradeGrants=await api("data/tradeGrants");
         await Promise.all((access.finance?["bills","remittances","freights","freightPayments"]:access.freight?["freights","freightPayments"]:[]).map(async kind=>{next[kind]=await api("data/"+kind)}));
       }
@@ -862,6 +864,7 @@ function Session({ end }: { end: () => void }) {
           required: false,
           type: "number",
         },
+        {key:"collectionKind",label:"回款性质",options:[{value:"deposit",label:"定金"},{value:"balance",label:"尾款"}],value:o?.paid?"balance":"deposit"},
         { key: "transaction", label: "银行交易号 / Transaction ID" },
         { key: "note", label: "说明 / Note", type: "textarea" },
       ],
@@ -870,6 +873,7 @@ function Session({ end }: { end: () => void }) {
           key,
           customer: v.customer,
           receivedAt: v.receivedAt,
+          collectionKind:v.collectionKind,
           transaction: v.transaction,
           settlementRate: v.settlementRate || undefined,
           currency: v.currency,
@@ -1800,7 +1804,7 @@ function Session({ end }: { end: () => void }) {
             page !== "customers" &&
             page !== "settings" &&
             !(portal && page === "products") &&
-            !["finance","data", "profile", "notifications", "receipts"].includes(
+            !["commissions","finance","data", "profile", "notifications", "receipts"].includes(
               page,
             ) && (
               <div
@@ -2331,6 +2335,7 @@ function Session({ end }: { end: () => void }) {
               )}
             </section>
           )}
+          {page==="commissions"&&!portal&&<Commissions data={data} run={run} user={user}/>}
           {page==="finance"&&!portal&&<Finance data={data} run={run} user={user}/>}
           {page==="settings"&&user.role==="owner"&&<Grants data={data} run={run}/>}
           {page === "quotes" && user.role==="owner" && <Pricing quotes={rows("quotes")} run={run}/>}

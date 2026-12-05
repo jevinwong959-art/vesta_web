@@ -10,6 +10,7 @@ import { notifyCompany, enqueueMail } from "./mail";
 import { User, allow } from "./auth";
 import { businessDay, businessNow } from "./clock";
 import { calculateQuoteLine, blankQuoteLine, quoteDefaults, type QuoteSettings } from "./container-pricing";
+import { commissionAction,commissionRows,commissionRates } from "./commissions";
 import { financeAction, financeRows, financialKinds, rights } from "./trade-finance";
 import { cataloguePricing } from "./pricing";
 import { latestRate, stale, refreshRates, chinaDay } from "./fx";
@@ -133,6 +134,8 @@ export function sanitize(value: any, u: User): any {
   return result;
 }
 export async function listData(u: User, kind: string): Promise<RecordData[]> {
+  if(kind==="commissionSummary")return read(db=>commissionRows(db,u));
+  if(kind==="commissionRates"){allow(u,salesRoles);return read(async db=>[{id:"current",...await commissionRates(db)}])}
   if(kind==="tradeAccess") return read(async db=>[{id:u.id,...await rights(db,u)}]);
   if(kind==="tradeGrants"){allow(u,["owner"]);return read(db=>db.all(kind))}
   if(financialKinds.includes(kind))return read(db=>financeRows(db,u,kind));
@@ -295,6 +298,8 @@ export async function action(
   const result = await transaction(async (db) => {
     let out: RecordData;
     switch (actionName) {
+      case "commission-rates":case "commission-classify":case "commission-pay":
+        out=await commissionAction(db,u,actionName,b);break;
       case "trade-grant":case "bill-create":case "remittance-create":case "freight-save":case "freight-pay":case "freight-approve":case "trade-file":
         out=await financeAction(db,u,actionName,b);break;
       case "staff-team": {
@@ -945,6 +950,7 @@ export async function action(
         const v = z
           .object({
             transaction: text,
+            collectionKind:z.enum(["deposit","balance"]).optional(),
             key: text.optional(),
             customer: text.optional(),
             receivedAt: day.optional(),
@@ -1010,6 +1016,7 @@ export async function action(
         out = await db.put("receipts", {
           ...v,
           amount: money(v.amount),
+          collectionKind:v.collectionKind,
           allocations: v.allocations.map((a) => ({
             ...a,
             amount: money(a.amount),

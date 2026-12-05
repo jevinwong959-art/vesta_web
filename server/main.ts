@@ -523,6 +523,11 @@ class Api {
       (await db.all("customers")).map((c) => ({ id: c.id, name: c.name })),
     );
   }
+  @Get("sales-report.xlsx") async report(@Query("sales") sales:string,@Req() req:Request,@Res() res:Response){
+    const u=await authenticate(req.cookies.vesta_session);const {salesWorkbook}=await import("./commissions");
+    const bytes=await transaction(db=>salesWorkbook(db,u,(sales||"").split(",").filter(Boolean)));
+    res.attachment("Sales-Report.xlsx").send(bytes);
+  }
   @Get("trade/staff") async tradeStaff(@Req() req:Request){
     const u=await authenticate(req.cookies.vesta_session);
     const {rights}=await import("./trade-finance");const access=await read(db=>rights(db,u));
