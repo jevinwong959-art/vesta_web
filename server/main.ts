@@ -29,7 +29,7 @@ import { resolve } from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { randomBytes } from "node:crypto";
-import { pool, migrate, read, transaction, uid } from "./db";
+import { pool, migrate, read, transaction, uid, type RecordData } from "./db";
 import { referenceDate } from "./clock";
 import { PDFDocument } from "pdf-lib";
 import { quotationPdf } from "./quotation";
@@ -38,7 +38,14 @@ import { enqueueMail, deliverMail, notifyCompany } from "./mail";
 import { dailyBackup } from "./backup";
 import { seed } from "./seed";
 import { authenticate, login, allow, digest, hashPassword, User } from "./auth";
-import { action, listData, canCustomer, scanReminders } from "./domain";
+import {
+  action,
+  listData,
+  canCustomer,
+  scanReminders,
+  customerCatalogue,
+  listedInCatalogue,
+} from "./domain";
 import { scheduledFx } from "./fx";
 import { detailView, searchView, businessExport } from "./views";
 import { templates, previewImport, commitImport } from "./imports";
@@ -336,6 +343,14 @@ class Api {
     @Req() req: Request,
   ) {
     return listData(await authenticate(req.cookies.vesta_session), kind);
+  }
+  @Get("portal-catalogue") async catalogue(@Req() req: Request) {
+    allow(await authenticate(req.cookies.vesta_session), [
+      "owner",
+      "manager",
+      "sales",
+    ]);
+    return read((db) => customerCatalogue(db));
   }
   @Get("detail/:kind/:id") async detail(
     @Param("kind") kind: string,
@@ -790,12 +805,31 @@ class Api {
     @Res() res: Response,
   ) {
     const u = await authenticate(req.cookies.vesta_session);
+    return this.sendProductPhoto(
+      id,
+      res,
+      (p) => u.role !== "customer" || listedInCatalogue(p, u.customer),
+    );
+  }
+  @Get("portal-catalogue/:id/photo") async cataloguePhoto(
+    @Param("id") id: string,
+    @Req() req: Request,
+    @Res() res: Response,
+  ) {
+    allow(await authenticate(req.cookies.vesta_session), [
+      "owner",
+      "manager",
+      "sales",
+    ]);
+    return this.sendProductPhoto(id, res, listedInCatalogue);
+  }
+  private async sendProductPhoto(
+    id: string,
+    res: Response,
+    visible: (product: RecordData) => boolean,
+  ) {
     const p = await read((db) => db.get("products", id));
-    if (
-      !p?.photo ||
-      !/^IMG-[a-z0-9-]+\.webp$/.test(p.photo) ||
-      (u.role === "customer" && p.listed === false)
-    )
+    if (!p?.photo || !/^IMG-[a-z0-9-]+\.webp$/.test(p.photo) || !visible(p))
       throw new ForbiddenException();
     res
       .type("webp")

@@ -116,22 +116,6 @@ const statuses: Record<string, string> = {
   signed: "已签署",
   captured: "本地已捕获",
 };
-const productKinds: Record<string, string> = {
-  "VT-TM500": "cup",
-  "VT-BP156": "bag",
-  "VT-NB-A5": "book",
-  "VT-UM03": "umbrella",
-  "VT-CB12": "tote",
-  "VT-GBOX": "box",
-};
-const categoryNames: Record<string, string> = {
-  日用礼品: "Everyday gifts",
-  商务出行: "Travel",
-  办公文具: "Office",
-  包装配套: "Packaging",
-};
-const categoryLabel = (category: string, en: boolean) =>
-  en ? categoryNames[category] || category : category;
 const pageDescriptions: Record<string, string> = {
   dashboard: "订单、交付、回款与待办，掌握当前业务进展。",
   customers: "一客一档，把每次沟通、历史订单和维护计划沉淀在一起。",
@@ -172,6 +156,13 @@ import { Finance } from "./trade-finance";
 import { Grants } from "./member-access";
 import { NewTask, QuickEntry, TaskPanel } from "./tasks";
 import { Commissions } from "./commissions";
+import {
+  ProductCatalogue,
+  ProductInfo,
+  StaffCatalogue,
+  productImage,
+  categoryLabel,
+} from "./product-catalogue";
 const navigation = [
   ["dashboard", "经营总览", "Overview", LayoutDashboard],
   ["customers", "客户与跟进", "Customers", Users],
@@ -193,16 +184,6 @@ const navigation = [
   ["profile", "公司资料", "Company profile", Users],
   ["settings", "权限与设置", "Settings", Settings],
 ] as const;
-function productImage(p: Row) {
-  return p.photo
-    ? "/api/v1/products/" +
-        encodeURIComponent(p.id) +
-        "/photo?v=" +
-        encodeURIComponent(p.photo)
-    : p.kind || productKinds[p.sku]
-      ? "/products/" + (p.kind || productKinds[p.sku]) + ".svg"
-      : undefined;
-}
 function App() {
   const [generation, renew] = useState(0);
   return <Session key={generation} end={() => renew((x) => x + 1)} />;
@@ -243,6 +224,8 @@ function Session({ end }: { end: () => void }) {
     } | null>(null),
     [settingsTab, setSettingsTab] = useState("permissions"),
     [reference, setReference] = useState<string | null>(null);
+  const [catalogueOpen, setCatalogueOpen] = useState(false);
+  const catalogueTrigger = useRef<HTMLButtonElement>(null);
   const activeSession = useRef(user?.csrf);
   const loadVersion = useRef(0);
   const [refreshing, setRefreshing] = useState(false);
@@ -415,7 +398,7 @@ function Session({ end }: { end: () => void }) {
     }
   }, [user]);
   useEffect(() => {
-    if (!user) return;
+    if (!user || catalogueOpen) return;
     let active = true;
     const refreshProducts = async () => {
       try {
@@ -441,7 +424,7 @@ function Session({ end }: { end: () => void }) {
       clearInterval(timer);
       window.removeEventListener("focus", refreshProducts);
     };
-  }, [user, lang]);
+  }, [user, lang, catalogueOpen]);
   useEffect(() => {
     if (!notice) return;
     const timer = setTimeout(() => setNotice(""), 5000);
@@ -1437,6 +1420,17 @@ function Session({ end }: { end: () => void }) {
       ),
     ],
   };
+  if (catalogueOpen && user && !portal)
+    return (
+      <StaffCatalogue
+        en={en}
+        read={() => api("portal-catalogue")}
+        close={() => {
+          setCatalogueOpen(false);
+          requestAnimationFrame(() => catalogueTrigger.current?.focus());
+        }}
+      />
+    );
   const title = navigation.find((n) => n[0] === page);
   if (!ready) return <div className="loading">VESTA · Loading workspace…</div>;
   if (user && !data.products && !error)
@@ -1728,6 +1722,20 @@ function Session({ end }: { end: () => void }) {
             >
               {T("使用指引", "Guide")}
             </button>
+            {!portal && (
+              <button
+                type="button"
+                className="btn compact"
+                ref={catalogueTrigger}
+                onClick={() => {
+                  setCatalogueOpen(true);
+                  setMobile(false);
+                  window.scrollTo({ top: 0 });
+                }}
+              >
+                {T("客户门户", "Customer portal")}
+              </button>
+            )}
             <span className="connection">
               <i />
               {connected
@@ -2200,168 +2208,28 @@ function Session({ end }: { end: () => void }) {
             <PortalHome data={data} en={en} onGo={go} compact />
           )}
           {page === "products" && portal && (
-            <>
-              <div
-                className="catalog-heading"
-                id="product-selection"
-                tabIndex={-1}
-              >
-                <div>
-                  <h1>{T("产品目录", "Products")}</h1>
-                  <p className="muted">
-                    {T(
-                      "登录客户参考价 · 正式价格以审批后的报价为准",
-                      "Account reference prices · Approved quotations are authoritative",
-                    )}
-                  </p>
-                </div>
-                <input
-                  aria-label={T("搜索产品", "Search products")}
-                  placeholder={T("搜索产品、型号…", "Search products or SKU…")}
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                />
-              </div>
-              <div className="filter-chips">
-                {[
-                  "all",
-                  ...new Set(rows("products").map((p) => p.category)),
-                ].map((c) => (
-                  <button
-                    key={c}
-                    className={statusFilter === c ? "active" : ""}
-                    aria-pressed={statusFilter === c}
-                    onClick={() => setStatusFilter(c)}
-                  >
-                    {c === "all"
-                      ? T("全部产品", "All products")
-                      : categoryLabel(c, en)}
-                  </button>
-                ))}
-              </div>
-            </>
-          )}
-          {page === "products" && portal && (
-            <div className="product-grid">
-              {!filtered("products").length && (
-                <EmptyState
-                  filtered={Boolean(query || statusFilter !== "all")}
-                  title={
-                    query || statusFilter !== "all"
-                      ? T("没有匹配的产品", "No matching products")
-                      : T("暂无可选产品", "No products available")
-                  }
-                  description={
-                    query || statusFilter !== "all"
-                      ? T(
-                          "试试其他关键词，或清除筛选查看全部产品。",
-                          "Try another search or clear filters to see all products.",
-                        )
-                      : T(
-                          "可在公司资料查看专属联系人，确认产品供应情况。",
-                          "Find your contact in Company profile to ask about product availability.",
-                        )
-                  }
-                  action={
-                    query || statusFilter !== "all"
-                      ? {
-                          label: T("清除筛选", "Clear filters"),
-                          onClick: () => {
-                            setQuery("");
-                            setStatusFilter("all");
-                          },
-                        }
-                      : {
-                          label: T("联系资料", "Contact details"),
-                          onClick: () => go("profile"),
-                        }
-                  }
-                />
-              )}
-              {filtered("products").map((p, i) => (
-                <article className="product-card" key={p.id}>
-                  <div className={"product-art art-" + (i % 6)}>
-                    <img
-                      src={productImage(p)}
-                      alt={
-                        !productImage(p)
-                          ? T("暂无照片", "No photo")
-                          : (en ? p.en : p.name) +
-                            (p.photo ? "" : T(" 示意图", " illustration"))
-                      }
-                    />
-                    <span>{p.sku}</span>
-                  </div>
-                  <div className="product-info">
-                    <small>{categoryLabel(p.category, en)}</small>
-                    <h2>{en ? p.en : p.name}</h2>
-                    {(!en || p.specEn) && (
-                      <p>{en ? p.specEn : p.spec || p.en}</p>
-                    )}
-                    <div className="product-meta">
-                      <span>
-                        {T("起订量", "MOQ")}{" "}
-                        <strong>
-                          {p.moq} {productUnit(p, en)}
-                        </strong>
-                      </span>
-                      <span>
-                        {T("交期", "Lead time")}{" "}
-                        <strong>
-                          {p.lead}
-                          {T(" 天", " days")}
-                        </strong>
-                      </span>
-                    </div>
-                    {showMoney && (
-                      <div className="product-price">
-                        {productPrice(p, displayCurrency(en)) === null
-                          ? T("暂无美元参考价", "USD price unavailable")
-                          : money(
-                              productPrice(p, displayCurrency(en))!,
-                              displayCurrency(en),
-                            )}{" "}
-                        <small>/ {productUnit(p, en)}</small>
-                      </div>
-                    )}
-                    {user.role === "owner" && (
-                      <small className="muted">
-                        成本 CNY {p.cost ?? "待核价"}
-                      </small>
-                    )}
-                    <div className="card-actions">
-                      {btn(T("产品资料", "Details"), () =>
-                        setAux({ kind: "products", row: p }),
-                      )}
-                      {(portal || sales) &&
-                        btn(
-                          T("加入需求清单", "Add to basket"),
-                          () => {
-                            setBasketUndo(basket);
-                            setBasket(
-                              basket.some((i) => i.product === p.id)
-                                ? basket.map((i) =>
-                                    i.product === p.id
-                                      ? { ...i, qty: i.qty + p.moq }
-                                      : i,
-                                  )
-                                : [...basket, { product: p.id, qty: p.moq }],
-                            );
-                            setNotice(
-                              en
-                                ? `${p.en || p.name}: ${p.moq} ${productUnit(p, en)} added to your request.`
-                                : `${p.name}：已加入 ${p.moq} ${productUnit(p)}，可在清单中调整数量。`,
-                            );
-                          },
-                          true,
-                        )}
-                      {["owner", "manager"].includes(user.role) &&
-                        btn("编辑", () => createProduct(p))}
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
+            <ProductCatalogue
+              en={en}
+              products={rows("products")}
+              busy={busy}
+              onContact={() => go("profile")}
+              onDetails={(p) => setAux({ kind: "products", row: p })}
+              onAdd={(p) => {
+                setBasketUndo(basket);
+                setBasket(
+                  basket.some((i) => i.product === p.id)
+                    ? basket.map((i) =>
+                        i.product === p.id ? { ...i, qty: i.qty + p.moq } : i,
+                      )
+                    : [...basket, { product: p.id, qty: p.moq }],
+                );
+                setNotice(
+                  en
+                    ? `${p.en || p.name}: ${p.moq} ${productUnit(p, en)} added to your request.`
+                    : `${p.name}：已加入 ${p.moq} ${productUnit(p)}，可在清单中调整数量。`,
+                );
+              }}
+            />
           )}
           {portal && (basket.length > 0 || requestDraft) && (
             <div className="basket-bar">
@@ -3835,52 +3703,11 @@ function Session({ end }: { end: () => void }) {
               />
             </>
           ) : aux.kind === "products" ? (
-            <>
-              <PricingNote product={aux.row} en={en} />
-              <img
-                className="detail-product-art"
-                src={productImage(aux.row)}
-                alt=""
-              />
-              <KV
-                items={[
-                  ["SKU", aux.row.sku],
-                  [
-                    T("规格", "Specifications"),
-                    en ? aux.row.specEn || aux.row.spec : aux.row.spec,
-                  ],
-                  [T("计价单位", "Pricing unit"), productUnit(aux.row, en)],
-                  [
-                    T("起订量", "MOQ"),
-                    `${aux.row.moq} ${productUnit(aux.row, en)}`,
-                  ],
-                  [
-                    displayCurrency(en),
-                    productPrice(aux.row, displayCurrency(en)) === null
-                      ? T("暂无美元参考价", "USD price unavailable")
-                      : money(
-                          productPrice(aux.row, displayCurrency(en))!,
-                          displayCurrency(en),
-                        ),
-                  ],
-                  [
-                    T("可用库存", "Available"),
-                    String(aux.row.stock - aux.row.reserved),
-                  ],
-                  [T("交期（天）", "Lead days"), aux.row.lead],
-                  ...(!portal && user.role === "owner"
-                    ? [
-                        [
-                          "成本 CNY",
-                          aux.row.cost == null
-                            ? T("待核价", "Not set")
-                            : money(aux.row.cost),
-                        ] as [string, React.ReactNode],
-                      ]
-                    : []),
-                ]}
-              />
-            </>
+            <ProductInfo
+              product={aux.row}
+              en={en}
+              showCost={!portal && user.role === "owner"}
+            />
           ) : aux.kind === "inquiries" ? (
             <>
               <KV

@@ -12,6 +12,66 @@ import { PDFDocument } from "pdf-lib";
 import { SMTPServer } from "smtp-server";
 import { startDatabase } from "../scripts/database.mjs";
 
+async function verifyCataloguePreview(staff, originalPage, expectedSkus = []) {
+  const button = (scope, name) =>
+    scope.getByRole("button", { name, exact: true });
+  await button(staff.locator("nav"), originalPage).click();
+  const entry = button(staff.locator(".top-actions"), "客户门户");
+  assert.equal(
+    await entry.evaluate((el) => el.previousElementSibling?.textContent),
+    "使用指引",
+  );
+  const session = async () =>
+    (await staff.context().cookies()).find((c) => c.name === "vesta_session")
+      ?.value;
+  const originalSession = await session();
+  const catalogue = staff.waitForResponse(
+    (response) =>
+      new URL(response.url()).pathname === "/api/v1/portal-catalogue",
+  );
+  await entry.click();
+  assert.equal((await catalogue).status(), 200);
+  await staff.getByRole("heading", { name: "产品目录", exact: true }).waitFor();
+  for (const name of ["我的订单", "我的报价", "加入需求清单", "联系资料"])
+    assert.equal(await button(staff, name).count(), 0);
+  assert.equal(
+    await staff.getByRole("combobox", { name: "预览客户" }).count(),
+    0,
+  );
+  assert.equal(await staff.locator(".portal-account").count(), 0);
+  const cards = staff.locator(".product-card");
+  if (expectedSkus.length) await cards.first().waitFor();
+  else await staff.getByText("暂无可选产品", { exact: true }).waitFor();
+  assert.deepEqual(
+    await cards.locator(".product-art span").allTextContents(),
+    expectedSkus,
+  );
+  if (expectedSkus.length) {
+    const search = staff.getByRole("textbox", { name: "搜索产品" });
+    await search.fill("NO-SUCH-FIXTURE-SKU");
+    await staff.getByText("没有匹配的产品", { exact: true }).waitFor();
+    await button(staff, "清除筛选").click();
+    await button(staff, "杯具").click();
+    assert.equal(
+      await button(staff, "杯具").getAttribute("aria-pressed"),
+      "true",
+    );
+    await search.fill("UAT-CUP");
+    const product = cards.filter({ hasText: "UAT-CUP" });
+    await button(product, "产品资料").click();
+    const details = staff.getByRole("dialog");
+    await details.getByText("UAT-CUP", { exact: false }).first().waitFor();
+    assert.equal(await button(details, "发起询价").count(), 0);
+    await button(details, "关闭").first().click();
+  }
+  await button(staff, "返回工作台").click();
+  await staff
+    .locator(".breadcrumb")
+    .getByText(originalPage, { exact: true })
+    .waitFor();
+  assert(originalSession && (await session()) === originalSession);
+}
+
 async function verifySupplierAdvance(owner) {
   const button = (scope, name) =>
     scope.getByRole("button", { name, exact: true });
@@ -335,6 +395,7 @@ test(
       await owner.getByRole("heading", { name: "销售人员业绩" }).waitFor();
       assert.equal(await owner.locator(".commission-record").count(), 0);
       assert.equal(await owner.locator(".trade-panel form").count(), 0);
+      await verifyCataloguePreview(owner, "销售提成");
       await nav(owner, "客户与跟进");
       await owner
         .getByRole("button", { name: "快速录入", exact: true })
@@ -627,6 +688,18 @@ test(
         mgr = await page();
       await login(sales, "seller");
       await login(mgr, "supervisor");
+      assert.equal(
+        await button(buyer.locator(".top-actions"), "客户门户").count(),
+        0,
+      );
+      await button(buyer, "加入需求清单").waitFor();
+      const customerSkus = await buyer
+        .locator(".product-card .product-art span")
+        .allTextContents();
+      assert.deepEqual(customerSkus, ["UAT-CUP"]);
+      await verifyCataloguePreview(owner, "产品与价格", customerSkus);
+      await verifyCataloguePreview(mgr, "库存台账", customerSkus);
+      await verifyCataloguePreview(sales, "销售提成", customerSkus);
       await button(buyer, "加入需求清单").click();
       await button(buyer, "查看清单并提交需求").click();
       await buyer.locator('input[name="address"]').fill("Fixture dock");

@@ -2693,3 +2693,101 @@ test("commission overview groups by salesperson and currency and enforces both c
     price: 50,
   });
 });
+
+test("staff catalogue matches the customer product list and leaves the employee session intact", async () => {
+  const account = "staff710empty";
+  await client.query(
+    "INSERT INTO users(id,username,name,role,password) SELECT $1,$1,$1,'sales',password FROM users WHERE id='sales'",
+    [account],
+  );
+  const login = await fetch(url + "login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ username: account, password: "VestaDemo2026!" }),
+  });
+  assert.equal(login.status, 201);
+  users[account] = {
+    ...(await login.json()),
+    cookie: login.headers.get("set-cookie").split(";")[0],
+  };
+  assert.deepEqual(await request(account, "data/customers"), []);
+  const hidden = "P710-unlisted",
+    listed = "P710-listed";
+  for (const id of [hidden, listed]) {
+    await client.query(
+      "INSERT INTO records(kind,id,data) VALUES ('products',$1,$2)",
+      [
+        id,
+        { id, sku: id, name: id, listed: id === listed, price: 50, cost: 30 },
+      ],
+    );
+  }
+  const image = await (
+    await import("sharp")
+  )
+    .default({
+      create: { width: 2, height: 2, channels: 3, background: "#135" },
+    })
+    .png()
+    .toBuffer();
+  for (const id of [hidden, listed])
+    await request(
+      "owner",
+      "products/" + id + "/photo",
+      { content: image.toString("base64") },
+      201,
+    );
+  const real = await request("buyer", "data/products");
+  const realPhoto = await fetch(url + "products/" + listed + "/photo", {
+    headers: { cookie: users.buyer.cookie },
+  });
+  assert.equal(realPhoto.status, 200);
+  const bytes = Buffer.from(await realPhoto.arrayBuffer());
+  for (const actor of ["owner", "manager", "sales", account]) {
+    const catalogue = await request(actor, "portal-catalogue");
+    assert.deepEqual(catalogue, real);
+    assert(catalogue.some((p) => p.id === listed));
+    assert(!catalogue.some((p) => p.id === hidden));
+    assert(
+      !catalogue.some(
+        (p) => "cost" in p || "supplier" in p || "costHistory" in p,
+      ),
+    );
+    assert.equal((await request(actor, "me")).id, users[actor].id);
+    const photo = await fetch(url + "portal-catalogue/" + listed + "/photo", {
+      headers: { cookie: users[actor].cookie },
+    });
+    assert.equal(photo.status, 200);
+    assert.deepEqual(Buffer.from(await photo.arrayBuffer()), bytes);
+    await request(
+      actor,
+      "portal-catalogue/" + hidden + "/photo",
+      undefined,
+      403,
+    );
+  }
+  await request(null, "portal-catalogue", undefined, 401);
+  await request("buyer", "portal-catalogue", undefined, 403);
+  await client.query(
+    "UPDATE records SET data=data || $1::jsonb WHERE kind='products' AND id=$2",
+    [JSON.stringify({ customer: users.buyer.customer }), listed],
+  );
+  assert(
+    !(await request("owner", "portal-catalogue")).some((p) => p.id === listed),
+  );
+  await request(
+    "owner",
+    "portal-catalogue/" + listed + "/photo",
+    undefined,
+    403,
+  );
+  await request("buyer2", "products/" + listed + "/photo", undefined, 403);
+  assert.equal(
+    (
+      await fetch(url + "products/" + listed + "/photo", {
+        headers: { cookie: users.buyer.cookie },
+      })
+    ).status,
+    200,
+  );
+});

@@ -160,6 +160,27 @@ export function sanitize(value: any, u: User): any {
   }
   return result;
 }
+export function listedInCatalogue(
+  product: RecordData,
+  customer?: string,
+): boolean {
+  return (
+    product.listed !== false &&
+    (!product.customer || product.customer === customer)
+  );
+}
+export async function customerCatalogue(
+  db: Store,
+  customer?: string,
+): Promise<RecordData[]> {
+  const listed = (await db.all("products")).filter((p) =>
+    listedInCatalogue(p, customer),
+  );
+  return (await cataloguePricing(db, listed)).map((p) =>
+    publicRecord("products", p),
+  );
+}
+
 export async function listData(u: User, kind: string): Promise<RecordData[]> {
   if (kind === "tasks") return read((db) => tasks(db, u));
   if (kind === "commissionSummary") return read((db) => commissionRows(db, u));
@@ -217,14 +238,12 @@ export async function listData(u: User, kind: string): Promise<RecordData[]> {
     if (kind === "mails") allow(u, ["owner", "manager"]);
     if (kind === "rates") allow(u, ["owner", "manager", "sales"]);
     if (kind === "settings") allow(u, ["owner", "manager", "sales"]);
+    if (kind === "products" && u.role === "customer")
+      return customerCatalogue(db, u.customer);
     let rows = await db.all(kind);
     if (kind === "settings" && u.role !== "owner")
       rows = rows.filter((r) => ["rules", "fx-status"].includes(r.id));
-    if (kind === "products")
-      rows = await cataloguePricing(
-        db,
-        u.role === "customer" ? rows.filter((p) => p.listed !== false) : rows,
-      );
+    if (kind === "products") rows = await cataloguePricing(db, rows);
     if (kind === "settings" && u.role === "sales")
       rows = rows
         .filter((r) => r.id === "rules")

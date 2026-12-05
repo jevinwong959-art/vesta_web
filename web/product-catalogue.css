@@ -1,0 +1,23 @@
+@media (min-width: 481px) and (max-width: 1200px) {
+  .workspace:not(.portal-layout) .topbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: 72px;
+    gap: 0.5rem;
+    padding-block: 0.5rem;
+  }
+  .workspace:not(.portal-layout) .top-actions {
+    flex-wrap: wrap;
+    margin-inline-start: auto;
+  }
+}
+
+.staff-catalogue .catalog-heading .catalogue-back {
+  flex-shrink: 0;
+  align-self: center;
+}
+@media (max-width: 620px) {
+  .staff-catalogue .catalog-heading .catalogue-back {
+    align-self: flex-start;
+  }
+}
