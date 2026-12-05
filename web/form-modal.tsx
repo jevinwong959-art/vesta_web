@@ -39,13 +39,13 @@ export default function FormModal({
     [error, setError] = useState("");
   const [photo, setPhoto] = useState("");
   const [photoReading, setPhotoReading] = useState(false);
-  const photoReader = useRef<FileReader | null>(null);
+  const photoRead = useRef(0);
   const editorHeading = useRef<HTMLHeadingElement>(null);
   const initial = useRef({ values, items });
   useEffect(() => {
     if (form.quote) editorHeading.current?.focus();
   }, [form]);
-  useEffect(() => () => photoReader.current?.abort(), []);
+  useEffect(() => () => { photoRead.current++; }, []);
   const [quoteFx, setQuoteFx] = useState(form.savedFx || form.referenceFx);
   const canConvert =
     quoteFx &&
@@ -241,10 +241,10 @@ export default function FormModal({
                       type="file"
                       accept="image/jpeg,image/png,image/webp"
                       disabled={busy}
-                      onChange={(event) => {
+                      onChange={async (event) => {
                         const input = event.currentTarget;
                         const file = input.files?.[0];
-                        photoReader.current?.abort();
+                        const selection = ++photoRead.current;
                         setPhotoReading(false);
                         setPhoto("");
                         setError("");
@@ -263,21 +263,27 @@ export default function FormModal({
                           );
                           return;
                         }
-                        const reader = new FileReader();
-                        photoReader.current = reader;
-                        reader.onload = () => {
-                          if (photoReader.current !== reader) return;
-                          setPhoto(String(reader.result));
-                          setPhotoReading(false);
-                        };
-                        reader.onerror = () =>
-                          fail(
-                            en
-                              ? "Could not read the image."
-                              : "无法读取所选图片。",
-                          );
                         setPhotoReading(true);
-                        reader.readAsDataURL(file);
+                        let bitmap: ImageBitmap | undefined;
+                        try {
+                          bitmap = await createImageBitmap(file);
+                          if (selection !== photoRead.current) return;
+                          if (bitmap.width * bitmap.height > 24000000) throw Error();
+                          const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+                          const canvas = document.createElement("canvas");
+                          canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+                          canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+                          canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+                          const image = canvas.toDataURL("image/webp", 0.88);
+                          if (!image.startsWith("data:image/webp;")) throw Error();
+                          setPhoto(image);
+                        } catch {
+                          if (selection === photoRead.current)
+                            fail(en ? "Could not read the image." : "无法读取所选图片。");
+                        } finally {
+                          bitmap?.close();
+                          if (selection === photoRead.current) setPhotoReading(false);
+                        }
                       }}
                     />
                   </label>

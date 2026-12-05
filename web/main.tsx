@@ -2290,7 +2290,7 @@ function Session({ end }: { end: () => void }) {
                         submit: async (v) => {
                           const r = await api("users", v);
                           await load();
-                          setNotice("账号已创建");
+                          setNotice(r.message || T("账号已创建", "Account created"));
                           return r;
                         },
                       }),
