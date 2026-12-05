@@ -92,6 +92,13 @@ export function TaskPanel({ data, user, run }: Props) {
             ))}
           </select>
         </label>
+        {rows.length === 0 && (
+          <p className="trade-empty" role="status">
+            {filter === "all"
+              ? T("当前可见范围内没有任务。", "There are no tasks in your scope.")
+              : T("没有符合筛选条件的任务。", "No tasks match this filter.")}
+          </p>
+        )}
         {rows.map((t) => (
           <details key={t.id}>
             <summary>

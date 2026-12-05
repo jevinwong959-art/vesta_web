@@ -90,6 +90,7 @@ export function Finance({
     target?.kind || (access.finance ? "bills" : "freights"),
   );
   const [approvalError, setApprovalError] = useState<TradeError | null>(null);
+  const searchField = React.useRef<HTMLInputElement>(null);
   const finance = !!access.finance;
   const curr: Field = {
       key: "currency",
@@ -123,6 +124,20 @@ export function Finance({
     bills = data.bills || [],
     freights = data.freights || [],
     old = freights.find((f) => f.id === freightId);
+  const paymentState = (r: Entry) =>
+    r.paid === undefined
+      ? ""
+      : r.paid >= r.amount
+        ? "已付"
+        : r.paid
+          ? "部分付款"
+          : "未付";
+  const needle = query.toLowerCase();
+  const visibleRows = rows.filter(
+    (r) =>
+      (!status || paymentState(r) === status) &&
+      (!needle || JSON.stringify(r).toLowerCase().includes(needle)),
+  );
   const common = [
     { key: "reference", label: T("付款参考号", "Payment reference") },
     { key: "date", label: T("付款日期", "Payment date"), type: "date" },
@@ -152,7 +167,11 @@ export function Finance({
   return (
     <section className="card trade-panel">
       {approvalError && <p role="alert">{errorText(approvalError, T)}</p>}
-      <div className="toolbar">
+      <div
+        className="trade-views"
+        role="group"
+        aria-label={T("财务视图", "Finance views")}
+      >
         {Object.entries(names)
           .filter(([k]) => finance || k.startsWith("freight"))
           .map(([k, n]) => (
@@ -161,9 +180,11 @@ export function Finance({
               className="btn"
               key={k}
               onClick={() => {
+                if (k === tab) return;
                 setTab(k);
                 setQuery("");
                 setStatus("");
+                setApprovalError(null);
               }}
             >
               {n}
@@ -171,7 +192,10 @@ export function Finance({
           ))}
       </div>
       {(finance || tab !== "freightPayments") && (
-        <details key={tab}>
+        <details
+          key={tab}
+          className={tab === "bills" ? "trade-invoice" : undefined}
+        >
           <summary>{createLabels[tab]}</summary>
           {tab === "bills" && (
             <TradeForm
@@ -257,12 +281,17 @@ export function Finance({
               <button
                 type="button"
                 className="btn"
+                disabled={allocationCount >= 100}
                 onClick={() => count((n) => Math.min(100, n + 1))}
               >
                 {T("添加分摊行 ", "Add allocation ")}
               </button>
               {allocationCount > 1 && (
-                <button type="button" onClick={() => count((n) => n - 1)}>
+                <button
+                  className="btn"
+                  type="button"
+                  onClick={() => count((n) => n - 1)}
+                >
                   {T("移除末行 ", "Remove last allocation ")}
                 </button>
               )}
@@ -290,8 +319,10 @@ export function Finance({
           )}
         </details>
       )}
-      <div className="toolbar">
+      <div className="trade-filters">
         <input
+          ref={searchField}
+          type="search"
           aria-label={T("查找账单或货代", "Find a bill or forwarder")}
           placeholder={T(
             "搜索货代、发票、工作号或参考号",
@@ -326,58 +357,67 @@ export function Finance({
           {T("导出 CSV ", "Export CSV ")}
         </a>
       </div>
-      {rows
-        .filter((r) =>
-          JSON.stringify(r).toLowerCase().includes(query.toLowerCase()),
-        )
-        .map((r) => {
-          const state =
-            r.paid === undefined
-              ? ""
-              : r.paid >= r.amount
-                ? "已付"
-                : r.paid
-                  ? "部分付款"
-                  : "未付";
-          if (status && status !== state) return null;
-          return (
-            <details key={r.id} open={target?.id === r.id || undefined}>
-              <summary>
-                {r.company || r.forwarder || r.reference} ·{" "}
-                {r.invoice || r.workNo || r.date} · {r.currency} {r.amount}{" "}
-                {state && T(state, paidLabels[state])}
-              </summary>
-              <p>
-                {r.id} ·{" "}
-                {r.paid !== undefined
-                  ? T("未付 ", "Unpaid ") + (r.amount - r.paid).toFixed(2)
-                  : r.reference}{" "}
-                {r.due || r.eta} {r.approvedBy && T("已确认", "Approved")}
-              </p>
-              <p>
-                {[r.carrier, r.blNo, r.origin, r.destination, r.container]
-                  .filter(Boolean)
-                  .join(" · ")}{" "}
-                {r.allocations
-                  ?.map((a: Entry) => a.id + " " + a.amount)
-                  .join(" / ")}
-              </p>
-              {tab === "freights" && !r.approvedBy && user.role === "owner" && (
-                <button
-                  className="btn"
-                  onClick={() =>
-                    run("freight-approve", { id: r.id })
-                      .then(() => setApprovalError(null))
-                      .catch(setApprovalError)
-                  }
-                >
-                  {T("确认海运费 ", "Approve freight ")}
-                </button>
-              )}
-              <Attachment kind={tab} row={r} run={run} />
-            </details>
-          );
-        })}
+      {visibleRows.length === 0 && (
+        <div className="trade-empty">
+          <p role="status">
+            {query || status
+              ? T("没有符合筛选条件的记录。", "No records match these filters.")
+              : T("当前视图暂无记录。", "There are no records in this view.")}
+          </p>
+          {(query || status) && (
+            <button
+              className="btn"
+              onClick={() => {
+                setQuery("");
+                setStatus("");
+                searchField.current?.focus();
+              }}
+            >
+              {T("清除筛选", "Clear filters")}
+            </button>
+          )}
+        </div>
+      )}
+      {visibleRows.map((r) => {
+        const state = paymentState(r);
+        return (
+          <details key={r.id} open={target?.id === r.id || undefined}>
+            <summary>
+              {r.company || r.forwarder || r.reference} ·{" "}
+              {r.invoice || r.workNo || r.date} · {r.currency} {r.amount}{" "}
+              {state && T(state, paidLabels[state])}
+            </summary>
+            <p>
+              {r.id} ·{" "}
+              {r.paid !== undefined
+                ? T("未付 ", "Unpaid ") + (r.amount - r.paid).toFixed(2)
+                : r.reference}{" "}
+              {r.due || r.eta} {r.approvedBy && T("已确认", "Approved")}
+            </p>
+            <p>
+              {[r.carrier, r.blNo, r.origin, r.destination, r.container]
+                .filter(Boolean)
+                .join(" · ")}{" "}
+              {r.allocations
+                ?.map((a: Entry) => a.id + " " + a.amount)
+                .join(" / ")}
+            </p>
+            {tab === "freights" && !r.approvedBy && user.role === "owner" && (
+              <button
+                className="btn"
+                onClick={() =>
+                  run("freight-approve", { id: r.id })
+                    .then(() => setApprovalError(null))
+                    .catch(setApprovalError)
+                }
+              >
+                {T("确认海运费 ", "Approve freight ")}
+              </button>
+            )}
+            <Attachment kind={tab} row={r} run={run} />
+          </details>
+        );
+      })}
     </section>
   );
 }

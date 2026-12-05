@@ -310,6 +310,7 @@ test(
       await quick.getByText("已保存", { exact: true }).waitFor();
       assert.equal(await taskCount(), 2);
       await nav(owner, "应付与海运费");
+      await owner.getByText("当前视图暂无记录。").waitFor();
       await owner.getByText("新增供应商账单", { exact: true }).click();
       const billForm = owner
         .locator("form.trade-form")
@@ -339,6 +340,19 @@ test(
       await billForm.getByLabel("到期日").fill("2026-02-01");
       await billForm.getByRole("button", { name: "保存", exact: true }).click();
       await billForm.getByRole("status").waitFor();
+      const financeSearch = owner.getByRole("searchbox", {
+        name: "查找账单或货代",
+      });
+      await financeSearch.fill("NO-MATCH-610");
+      await owner.getByText("没有符合筛选条件的记录。").waitFor();
+      await owner
+        .getByRole("group", { name: "财务视图" })
+        .getByRole("button", { name: "供应商账单" })
+        .click();
+      assert.equal(await financeSearch.inputValue(), "NO-MATCH-610");
+      await button(owner, "清除筛选").press("Enter");
+      assert(await financeSearch.evaluate((e) => e === document.activeElement));
+      await owner.getByText(/Fictional UAT Vendor.*FIXTURE-INV-580/).waitFor();
       await nav(owner, "数据中心");
       await owner.getByLabel("全局搜索").fill("FIXTURE-INV-580");
       await button(owner, "搜索").click();

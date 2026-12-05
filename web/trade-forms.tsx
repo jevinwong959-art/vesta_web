@@ -32,6 +32,12 @@ export function TradeForm({
     [error, setError] = useState<TradeError | null>(null),
     [done, setDone] = useState(false);
   const feedbackId = React.useId();
+  const fieldError = fields.some((f) => f.key === error?.field);
+  const feedback = error && (
+    <span role="alert" id={feedbackId}>
+      {errorText(error, T)}
+    </span>
+  );
   const formRef = React.useRef<HTMLFormElement>(null);
   React.useLayoutEffect(() => {
     if (error?.field) {
@@ -69,52 +75,53 @@ export function TradeForm({
       <h3>{title}</h3>
       <div className="trade-fields">
         {fields.map((f) => (
-          <label key={f.key}>
-            {f.label}
-            {f.choices ? (
-              <select
-                required={!f.optional}
-                name={f.key}
-                aria-invalid={error?.field === f.key || undefined}
-                aria-describedby={
-                  error?.field === f.key ? feedbackId : undefined
-                }
-                defaultValue={f.value ?? ""}
-              >
-                <option value="">{T("请选择", "Select an option")}</option>
-                {f.choices.map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
-                  </option>
-                ))}
-              </select>
-            ) : (
-              <input
-                name={f.key}
-                aria-invalid={error?.field === f.key || undefined}
-                aria-describedby={
-                  error?.field === f.key ? feedbackId : undefined
-                }
-                type={f.type || "text"}
-                step={f.type === "number" ? "any" : undefined}
-                defaultValue={f.value ?? ""}
-                required={!f.optional}
-              />
-            )}
-          </label>
+          <div className="trade-field" key={f.key}>
+            <label>
+              {f.label}
+              {f.choices ? (
+                <select
+                  required={!f.optional}
+                  name={f.key}
+                  aria-invalid={error?.field === f.key || undefined}
+                  aria-describedby={
+                    error?.field === f.key ? feedbackId : undefined
+                  }
+                  defaultValue={f.value ?? ""}
+                >
+                  <option value="">{T("请选择", "Select an option")}</option>
+                  {f.choices.map(([k, v]) => (
+                    <option key={k} value={k}>
+                      {v}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <input
+                  name={f.key}
+                  aria-invalid={error?.field === f.key || undefined}
+                  aria-describedby={
+                    error?.field === f.key ? feedbackId : undefined
+                  }
+                  type={f.type || "text"}
+                  step={f.type === "number" ? "any" : undefined}
+                  defaultValue={f.value ?? ""}
+                  required={!f.optional}
+                />
+              )}
+            </label>
+            {error?.field === f.key && feedback}
+          </div>
         ))}
       </div>
       {children}
       {preview && current && preview(current)}
-      <button className="btn primary" disabled={busy}>
-        {submit ?? T("保存", "Save")}
-      </button>
-      {error && (
-        <span role="alert" id={feedbackId}>
-          {errorText(error, T)}
-        </span>
-      )}
-      {done && <span role="status">{T("已完成", "Saved")}</span>}
+      <div className="trade-form-actions">
+        <button className="btn primary" disabled={busy}>
+          {busy ? T("正在保存…", "Saving…") : (submit ?? T("保存", "Save"))}
+        </button>
+        {!fieldError && feedback}
+        {done && <span role="status">{T("已完成", "Saved")}</span>}
+      </div>
     </form>
   );
 }
