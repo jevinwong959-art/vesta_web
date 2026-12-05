@@ -22,6 +22,7 @@ import {
   ArgumentsHost,
 } from "@nestjs/common";
 import { Request, Response, json } from "express";
+import type { PoolClient } from "pg";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import express from "express";
@@ -39,7 +40,16 @@ import { signatureFields } from "./domain";
 import { enqueueMail, deliverMail, notifyCompany } from "./mail";
 import { dailyBackup } from "./backup";
 import { seed } from "./seed";
-import { authenticate, login, allow, digest, hashPassword, User } from "./auth";
+import {
+  authenticate,
+  login,
+  allow,
+  digest,
+  hashPassword,
+  verifyPassword,
+  replacePassword,
+  User,
+} from "./auth";
 import {
   action,
   listData,
@@ -93,6 +103,17 @@ class Errors implements ExceptionFilter {
   }
 }
 const attempts = new Map<string, { n: number; at: number }>();
+function countPasswordAttempt(key: string) {
+  const previous = attempts.get(key);
+  const now = Date.now();
+  const recent = previous && now - previous.at < 60000 ? previous : undefined;
+  if (recent && recent.n >= 20)
+    throw new HttpException(
+      "尝试过多，一分钟后重试 / Too many attempts. Retry in one minute",
+      429,
+    );
+  attempts.set(key, { n: (recent?.n ?? 0) + 1, at: recent?.at ?? now });
+}
 @Controller("api/v1")
 class Api {
   @Get("health") async health() {
@@ -110,30 +131,23 @@ class Api {
     @Res() res: Response,
   ) {
     const key = "login:" + (req.ip || "local");
-    const a = attempts.get(key);
-    if (a && Date.now() - a.at < 60000 && a.n >= 20)
-      throw new HttpException(
-        "尝试过多，一分钟后重试 / Too many attempts. Retry in one minute",
-        429,
-      );
-    attempts.set(key, {
-      n: a && Date.now() - a.at < 60000 ? a.n + 1 : 1,
-      at: a && Date.now() - a.at < 60000 ? a.at : Date.now(),
-    });
+    countPasswordAttempt(key);
     const v = z
       .object({
         username: z.string().min(1).max(80),
         password: z.string().min(1).max(200),
+        rememberMe: z.boolean().optional(),
       })
       .parse(body);
-    const result = await login(v.username, v.password);
+    const result = await login(v.username, v.password, v.rememberMe);
     attempts.delete(key);
     res.cookie("vesta_session", result.token, {
       httpOnly: true,
       sameSite: "strict",
       secure: new URL(siteOrigin).protocol === "https:",
       path: "/",
-      maxAge: 8 * 3600000,
+      maxAge:
+        v.rememberMe === false ? undefined : result.lifetimeSeconds * 1000,
     });
     return res.json(result.user);
   }
@@ -334,8 +348,8 @@ class Api {
     res.clearCookie("vesta_session", { path: "/" });
     return res.json({ ok: true });
   }
-  async writeUser(req: Request) {
-    const u = await authenticate(req.cookies.vesta_session);
+  async writeUser(req: Request, client?: PoolClient) {
+    const u = await authenticate(req.cookies.vesta_session, client);
     if (req.headers["x-csrf-token"] !== u.csrf)
       throw new ForbiddenException("CSRF token required");
     return u;
@@ -697,6 +711,39 @@ class Api {
       )
     ).rows;
   }
+  @Post("password/change") async changePassword(
+    @Body() b: unknown,
+    @Req() req: Request,
+  ) {
+    return transaction(async (db) => {
+      const user = await this.writeUser(req, db.client);
+      const { currentPassword, newPassword } = z
+        .object({
+          currentPassword: z.string().min(1).max(200),
+          newPassword: z.string().min(10).max(128),
+        })
+        .parse(b);
+      const key = "change-password:" + user.id;
+      countPasswordAttempt(key);
+      const { rows } = await db.client.query(
+        "SELECT password FROM users WHERE id=$1",
+        [user.id],
+      );
+      if (!verifyPassword(currentPassword, rows[0].password))
+        throw new BadRequestException("当前密码不正确");
+      attempts.delete(key);
+      if (newPassword === currentPassword)
+        throw new BadRequestException("新密码与当前密码相同");
+      await replacePassword(
+        db,
+        user.id,
+        newPassword,
+        digest(req.cookies.vesta_session),
+      );
+      await db.audit(user.id, "password-change", user.id);
+      return { ok: true };
+    });
+  }
   @Post("password/request") async requestReset(
     @Body() b: unknown,
     @Req() req: Request,
@@ -760,14 +807,7 @@ class Api {
         throw new BadRequestException(
           "恢复链接无效或已过期 / Invalid or expired recovery link",
         );
-      await db.client.query("UPDATE users SET password=$1 WHERE id=$2", [
-        hashPassword(v.password),
-        r.user,
-      ]);
-      await db.client.query("DELETE FROM sessions WHERE user_id=$1", [r.user]);
-      for (const reset of await db.all("resets"))
-        if (reset.user === r.user && !reset.used)
-          await db.put("resets", { ...reset, used: true });
+      await replacePassword(db, r.user, v.password);
       await db.audit(r.user, "password-reset", r.user);
       return { ok: true };
     });

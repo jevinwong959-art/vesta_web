@@ -2993,3 +2993,132 @@ test("staff catalogue matches the customer product list and leaves the employee 
     200,
   );
 });
+
+test("self-service password change retains only the current session and revokes recovery links", async () => {
+  const username = "password_customer";
+  const currentPassword = "OldCustomer2026!";
+  const newPassword = "NewCustomer2026!";
+  const { id } = await request(
+    "owner",
+    "users",
+    {
+      username,
+      name: "Password fixture",
+      role: "customer",
+      customer: "C-001",
+      password: currentPassword,
+    },
+    201,
+  );
+  for (const browser of ["primary", "secondary"]) {
+    const session = await fetch(url + "login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username, password: currentPassword }),
+    });
+    assert.equal(session.status, 201);
+    users[browser] = {
+      ...(await session.json()),
+      cookie: session.headers.get("set-cookie").split(";")[0],
+    };
+  }
+  const { digest } = await import("../dist/server/auth.js");
+  const token = "a".repeat(64);
+  const reset = {
+    id: digest(token),
+    user: id,
+    used: false,
+    expires: Date.now() + 60000,
+  };
+  await client.query(
+    "INSERT INTO records(kind,id,data) VALUES('resets',$1,$2)",
+    [reset.id, reset],
+  );
+  const path = "password/change";
+  const body = { currentPassword, newPassword };
+  await request(null, path, body, 401);
+  await request("primary", path, body, 403, false);
+  for (const [changes, code] of [
+    [{ currentPassword: "IncorrectPass2026!" }, "invalid_current_password"],
+    [{ newPassword: currentPassword }, "password_unchanged"],
+    [{ newPassword: "short" }, "invalid_field"],
+  ]) {
+    assert.equal(
+      (await request("primary", path, { ...body, ...changes }, 400)).code,
+      code,
+    );
+  }
+  await request("secondary", "me");
+  const session = users.primary;
+  const submitted = await Promise.all(
+    [1, 2].map(() =>
+      fetch(url + path, {
+        method: "POST",
+        headers: {
+          Cookie: session.cookie,
+          "Content-Type": "application/json",
+          "X-CSRF-Token": session.csrf,
+        },
+        body: JSON.stringify(body),
+      }),
+    ),
+  );
+  assert.deepEqual(
+    submitted.map((response) => response.status).sort(),
+    [201, 400],
+  );
+  await request("primary", "me");
+  await request("secondary", "me", undefined, 401);
+  await request("owner", "me");
+  await request(
+    null,
+    "password/reset",
+    { token, password: "ResetCustomer2026!" },
+    400,
+  );
+  await request(null, "login", { username, password: currentPassword }, 401);
+  await request(null, "login", { username, password: newPassword }, 201);
+});
+
+test("remembered, browser-only and legacy login sessions have the matching expiry policy", async () => {
+  const { digest } = await import("../dist/server/auth.js");
+  for (const [rememberMe, lifetimeSeconds] of [
+    [true, 30 * 24 * 3600],
+    [false, 8 * 3600],
+    [undefined, 8 * 3600],
+  ]) {
+    const response = await fetch(url + "login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        username: "owner",
+        password: "VestaDemo2026!",
+        rememberMe,
+      }),
+    });
+    assert.equal(response.status, 201);
+    const cookie = response.headers.get("set-cookie");
+    const [session, ...attributes] = cookie.split("; ");
+    assert.ok(
+      attributes.includes("HttpOnly") && attributes.includes("SameSite=Strict"),
+    );
+    assert.equal(
+      attributes.some((attr) => attr.startsWith("Expires=")),
+      rememberMe !== false,
+    );
+    assert.equal(
+      attributes.find((attr) => attr.startsWith("Max-Age=")),
+      rememberMe === false ? undefined : "Max-Age=" + lifetimeSeconds,
+    );
+    const {
+      rows: [row],
+    } = await client.query(
+      "SELECT EXTRACT(EPOCH FROM expires - now()) AS remaining FROM sessions WHERE token=$1",
+      [digest(session.slice("vesta_session=".length))],
+    );
+    assert.ok(Math.abs(Number(row.remaining) - lifetimeSeconds) < 5);
+    users.expiry = { ...(await response.json()), cookie: session };
+    await request("expiry", "logout", {}, 201);
+    await request("expiry", "me", undefined, 401);
+  }
+});

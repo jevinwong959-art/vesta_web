@@ -6,6 +6,7 @@ import { useRequestDraft } from "./request-draft";
 import { workItems } from "./work-items";
 import FormModal from "./form-loader";
 import { Login } from "./login";
+import { ChangePasswordDialog } from "./change-password";
 import type { Form, Field } from "./form-types";
 import {
   TodayRate,
@@ -32,6 +33,7 @@ import {
   Search,
   RefreshCw,
   LogOut,
+  KeyRound,
   ChevronRight,
   Globe,
   X,
@@ -82,6 +84,7 @@ const ReceiptLedger = React.lazy(() => import("./receipt-ledger"));
 type Row = { id: string; [key: string]: any };
 type User = {
   id: string;
+  username: string;
   name: string;
   role: string;
   customer?: string;
@@ -251,6 +254,7 @@ function Session({ end }: { end: () => void }) {
     [detail, setDetail] = useState<Row | null>(null),
     [detailIds, setDetailIds] = useState<string[]>([]),
     [mobile, setMobile] = useState(false),
+    [changingPassword, setChangingPassword] = useState(false),
     [requestOpen, setRequestOpen] = useState(false),
     [portalQuoteTab, setPortalQuoteTab] = useState("quotes"),
     [selectedCurrency, setSelectedCurrency] = useState<string | null>(null),
@@ -499,15 +503,13 @@ function Session({ end }: { end: () => void }) {
     }
   }
   useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const authPage =
+      ["forgot", "register"].includes(params.get("auth") || "") ||
+      ["reset", "verify", "invite"].some((k) => params.has(k));
     fetch("/api/v1/me")
       .then(async (r) => {
-        if (
-          r.ok &&
-          !["reset", "verify", "invite"].some((k) =>
-            new URLSearchParams(location.search).has(k),
-          )
-        )
-          setUser(await r.json());
+        if (r.ok && !authPage) setUser(await r.json());
       })
       .catch(() =>
         setError(
@@ -1811,14 +1813,10 @@ function Session({ end }: { end: () => void }) {
       <Login
         onLogin={async (v) => {
           setError("");
-          try {
-            const logged = await api("login", v);
-            setLang(localStorage.getItem("vesta-language") || "zh");
-            setUser(logged);
-            setPage(logged.role === "customer" ? "products" : "dashboard");
-          } catch (e) {
-            setError((e as Error).message);
-          }
+          const logged = await api("login", v);
+          setLang(localStorage.getItem("vesta-language") || "zh");
+          setUser(logged);
+          setPage(logged.role === "customer" ? "products" : "dashboard");
         }}
         error={error}
       />
@@ -2030,7 +2028,7 @@ function Session({ end }: { end: () => void }) {
           )}
           <div className="profile">
             <span className="avatar">{user.name.slice(0, 1)}</span>
-            <div>
+            <div className="profile-account">
               <strong>{user.name}</strong>
               <small>
                 {en
@@ -2042,6 +2040,18 @@ function Session({ end }: { end: () => void }) {
                     }[user.role]
                   : roles[user.role]}
               </small>
+              <button
+                type="button"
+                className="profile-password"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  setMobile(false);
+                  setChangingPassword(true);
+                }}
+              >
+                <KeyRound size={14} aria-hidden="true" />
+                {T("修改密码", "Change password")}
+              </button>
             </div>
             <button
               aria-label={T("退出登录", "Sign out")}
@@ -2383,12 +2393,6 @@ function Session({ end }: { end: () => void }) {
               >
                 <X size={16} />
               </button>
-            </div>
-          )}
-          {notice && (
-            <div role="status" className="toast">
-              <Check size={16} />
-              {notice}
             </div>
           )}
           {page === "dashboard" && portal && (
@@ -3765,7 +3769,25 @@ function Session({ end }: { end: () => void }) {
             )}
           </footer>
         </div>
+        {notice && (
+          <div role="status" className="toast">
+            <Check size={16} />
+            {notice}
+          </div>
+        )}
       </main>
+      {changingPassword && (
+        <ChangePasswordDialog
+          en={en}
+          username={user.username}
+          change={(values) => api("password/change", values)}
+          onClose={() => setChangingPassword(false)}
+          onSuccess={() => {
+            setChangingPassword(false);
+            setNotice(T("密码已修改", "Password changed"));
+          }}
+        />
+      )}
       {form && !form.quote && (
         <FormModal
           en={en}

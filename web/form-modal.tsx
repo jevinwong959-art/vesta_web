@@ -2,6 +2,7 @@ import Decimal from "decimal.js";
 import React, { useEffect, useRef, useState } from "react";
 import { X, Plus } from "lucide-react";
 import { fmt as money } from "./workspace";
+import { PasswordInput } from "./password-input";
 import type { Form } from "./form-types";
 type Row = { id: string; [key: string]: any };
 
@@ -79,96 +80,116 @@ export default function FormModal({
           {f.section && (
             <h3 className="full form-section-heading">{f.section}</h3>
           )}
-          <label className={f.type === "textarea" ? "full" : ""}>
-            {f.label}
-            {f.required !== false ? " *" : ""}
-            {f.options ? (
-              <select
+          {f.type === "password" ? (
+            <div className="password-field">
+              <label htmlFor={"form-" + f.key}>
+                {f.label}
+                {f.required !== false ? " *" : ""}
+              </label>
+              <PasswordInput
+                en={en}
+                id={"form-" + f.key}
+                autoComplete="new-password"
                 value={values[f.key]}
-                onChange={(e) => {
-                  if (
-                    form.quote &&
-                    f.key === "currency" &&
-                    values.currency !== e.target.value
-                  ) {
-                    const fx = quoteFx;
-                    if (!fx || !canConvert) {
-                      const hasAmounts = [
-                        ...items.map((i) => i.price),
-                        values.freight,
-                        values.fees,
-                        values.discount,
-                      ].some((v) => Number(v || 0) !== 0);
-                      if (!hasAmounts && e.target.value === "CNY") {
-                        setValues({ ...values, currency: "CNY" });
-                        setError("");
+                onChange={(e) =>
+                  setValues({ ...values, [f.key]: e.target.value })
+                }
+                required={f.required !== false}
+                disabled={busy}
+              />
+            </div>
+          ) : (
+            <label className={f.type === "textarea" ? "full" : ""}>
+              {f.label}
+              {f.required !== false ? " *" : ""}
+              {f.options ? (
+                <select
+                  value={values[f.key]}
+                  onChange={(e) => {
+                    if (
+                      form.quote &&
+                      f.key === "currency" &&
+                      values.currency !== e.target.value
+                    ) {
+                      const fx = quoteFx;
+                      if (!fx || !canConvert) {
+                        const hasAmounts = [
+                          ...items.map((i) => i.price),
+                          values.freight,
+                          values.fees,
+                          values.discount,
+                        ].some((v) => Number(v || 0) !== 0);
+                        if (!hasAmounts && e.target.value === "CNY") {
+                          setValues({ ...values, currency: "CNY" });
+                          setError("");
+                          return;
+                        }
+                        setError(
+                          en
+                            ? "An exchange rate is required to switch currencies."
+                            : "没有有效汇率，无法切换报价币种",
+                        );
                         return;
                       }
-                      setError(
-                        en
-                          ? "An exchange rate is required to switch currencies."
-                          : "没有有效汇率，无法切换报价币种",
+                      const convert = (n: any) =>
+                        (e.target.value === "USD"
+                          ? new Decimal(n || 0).div(fx.rate)
+                          : new Decimal(n || 0).times(fx.rate)
+                        )
+                          .toDecimalPlaces(2)
+                          .toNumber();
+                      setItems(
+                        items.map((i) => ({
+                          ...i,
+                          price: convert(i.price),
+                        })),
                       );
-                      return;
-                    }
-                    const convert = (n: any) =>
-                      (e.target.value === "USD"
-                        ? new Decimal(n || 0).div(fx.rate)
-                        : new Decimal(n || 0).times(fx.rate)
+                      setValues({
+                        ...values,
+                        currency: e.target.value,
+                        freight: convert(values.freight),
+                        fees: convert(values.fees),
+                        discount: convert(values.discount),
+                      });
+                      setError("");
+                    } else {
+                      if (
+                        form.allocations &&
+                        ["customer", "currency"].includes(f.key)
                       )
-                        .toDecimalPlaces(2)
-                        .toNumber();
-                    setItems(
-                      items.map((i) => ({
-                        ...i,
-                        price: convert(i.price),
-                      })),
-                    );
-                    setValues({
-                      ...values,
-                      currency: e.target.value,
-                      freight: convert(values.freight),
-                      fees: convert(values.fees),
-                      discount: convert(values.discount),
-                    });
-                    setError("");
-                  } else {
-                    if (
-                      form.allocations &&
-                      ["customer", "currency"].includes(f.key)
-                    )
-                      setAllocations([]);
-                    setValues({ ...values, [f.key]: e.target.value });
+                        setAllocations([]);
+                      setValues({ ...values, [f.key]: e.target.value });
+                    }
+                  }}
+                  required={f.required !== false}
+                >
+                  {f.options.map((o) => (
+                    <option key={o.value} value={o.value}>
+                      {o.label}
+                    </option>
+                  ))}
+                </select>
+              ) : f.type === "textarea" ? (
+                <textarea
+                  value={values[f.key]}
+                  onChange={(e) =>
+                    setValues({ ...values, [f.key]: e.target.value })
                   }
-                }}
-                required={f.required !== false}
-              >
-                {f.options.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
-            ) : f.type === "textarea" ? (
-              <textarea
-                value={values[f.key]}
-                onChange={(e) =>
-                  setValues({ ...values, [f.key]: e.target.value })
-                }
-                required={f.required !== false}
-              />
-            ) : (
-              <input
-                type={f.type || "text"}
-                step={f.type === "number" ? "any" : undefined}
-                value={values[f.key]}
-                onChange={(e) =>
-                  setValues({ ...values, [f.key]: e.target.value })
-                }
-                required={f.required !== false}
-              />
-            )}
-          </label>
+                  required={f.required !== false}
+                />
+              ) : (
+                <input
+                  type={f.type || "text"}
+                  step={f.type === "number" ? "any" : undefined}
+                  value={values[f.key]}
+                  onChange={(e) =>
+                    setValues({ ...values, [f.key]: e.target.value })
+                  }
+                  required={f.required !== false}
+                />
+              )}
+            </label>
+          )}
         </React.Fragment>
       ))}
     </div>

@@ -14,6 +14,16 @@ const messages: Record<
   string,
   { code: string; field?: string; english: string }
 > = {
+  当前密码不正确: {
+    code: "invalid_current_password",
+    field: "currentPassword",
+    english: "The current password is incorrect.",
+  },
+  新密码与当前密码相同: {
+    code: "password_unchanged",
+    field: "newPassword",
+    english: "Choose a password different from your current password.",
+  },
   "报价行已更新，请刷新后重新核对": {
     code: "quote_changed",
     english: "This quote line changed. Refresh and review the price again.",

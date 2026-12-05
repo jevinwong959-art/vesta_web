@@ -133,16 +133,42 @@
     outline: 2px solid #2855d9;
     outline-offset: 2px;
   }
-  .login-brand-page .auth-label-row {
-    display: flex;
-    justify-content: space-between;
+  .login-brand-page .auth-password-field {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
-    min-height: 24px;
-    gap: 12px;
   }
-  .login-brand-page .auth-label-row .link {
-    min-height: 44px;
+  .login-brand-page .auth-forgot {
+    grid-area: 1 / 2;
+  }
+  .login-brand-page .auth-password-field > .password-input,
+  .login-brand-page .auth-password-field > .auth-help {
+    grid-column: 1 / -1;
+  }
+  .login-brand-page .auth-password-field > .password-input {
+    grid-row: 2;
+    margin-top: 8px;
+  }
+  .login-brand-page .login-card .password-input input {
+    margin-top: 0;
+    padding-inline-end: 48px;
+  }
+  .login-brand-page .login-card .auth-remember {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+    min-height: 24px;
+    width: fit-content;
+    cursor: pointer;
+  }
+  .login-brand-page .auth-remember input[type="checkbox"] {
+    width: 18px;
+    height: 18px;
+    min-height: 0;
     margin: 0;
+    padding: 0;
+    accent-color: #2855d9;
   }
   .login-brand-page .auth-help {
     display: block;

@@ -1,12 +1,26 @@
 import { useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { LoginBrand } from "./login-brand";
+import { PasswordInput } from "./password-input";
+
+const rememberKey = "vesta-remember-me";
+const usernameKey = "vesta-last-username";
+
+function rememberedUsername() {
+  return localStorage.getItem(rememberKey) === "false"
+    ? ""
+    : localStorage.getItem(usernameKey) || "";
+}
 
 export function Login({
   onLogin,
   error,
 }: {
-  onLogin: (v: any) => Promise<void>;
+  onLogin: (v: {
+    username: string;
+    password: string;
+    rememberMe: boolean;
+  }) => Promise<void>;
   error: string;
 }) {
   const [en, setEnglish] = useState(
@@ -29,7 +43,12 @@ export function Login({
           ? "forgot"
           : "login",
   );
-  const [username, setUsername] = useState("");
+  const [rememberMe, setRememberMe] = useState(
+    () => localStorage.getItem(rememberKey) !== "false",
+  );
+  const [username, setUsername] = useState(() =>
+    mode === "login" ? rememberedUsername() : "",
+  );
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [name, setName] = useState("");
@@ -52,6 +71,7 @@ export function Login({
       location.pathname + (next === "login" ? "" : "?auth=" + next),
     );
     setMode(next);
+    setUsername(next === "login" ? rememberedUsername() : "");
     setPassword("");
     setConfirmation("");
     setMessage("");
@@ -148,7 +168,16 @@ export function Login({
                 try {
                   if (mode === "login") {
                     setSubmittedLogin(true);
-                    await onLogin({ username: username.trim(), password });
+                    const loginName = username.trim();
+                    await onLogin({
+                      username: loginName,
+                      password,
+                      rememberMe,
+                    });
+                    localStorage.setItem(rememberKey, String(rememberMe));
+                    if (rememberMe)
+                      localStorage.setItem(usernameKey, loginName);
+                    else localStorage.removeItem(usernameKey);
                   } else {
                     const path =
                       mode === "register"
@@ -285,24 +314,13 @@ export function Login({
               )}
               {mode !== "forgot" && (
                 <div className="auth-password-field">
-                  <div className="auth-label-row">
-                    <label htmlFor="auth-password">
-                      {mode === "reset"
-                        ? T("新密码", "New password")
-                        : T("密码", "Password")}
-                    </label>
-                    {mode === "login" && (
-                      <button
-                        className="link"
-                        type="button"
-                        disabled={busy}
-                        onClick={() => changeMode("forgot")}
-                      >
-                        {T("忘记密码？", "Forgot password?")}
-                      </button>
-                    )}
-                  </div>
-                  <input
+                  <label htmlFor="auth-password">
+                    {mode === "reset"
+                      ? T("新密码", "New password")
+                      : T("密码", "Password")}
+                  </label>
+                  <PasswordInput
+                    en={en}
                     id="auth-password"
                     placeholder={
                       mode === "login"
@@ -310,7 +328,6 @@ export function Login({
                         : T("请设置新密码", "Set a password")
                     }
                     autoFocus={mode === "reset"}
-                    type="password"
                     autoComplete={
                       mode === "login" ? "current-password" : "new-password"
                     }
@@ -321,7 +338,16 @@ export function Login({
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                   />
-                  {mode !== "login" && (
+                  {mode === "login" ? (
+                    <button
+                      className="link auth-forgot"
+                      type="button"
+                      disabled={busy}
+                      onClick={() => changeMode("forgot")}
+                    >
+                      {T("忘记密码？", "Forgot password?")}
+                    </button>
+                  ) : (
                     <small className="auth-help">
                       {T("请设置 10–128 位密码。", "Use 10–128 characters.")}
                     </small>
@@ -329,10 +355,14 @@ export function Login({
                 </div>
               )}
               {(mode === "register" || mode === "reset") && (
-                <label>
-                  {T("确认密码", "Confirm password")}
-                  <input
-                    type="password"
+                <div className="auth-password-field">
+                  <label htmlFor="auth-confirmation">
+                    {T("确认密码", "Confirm password")}
+                  </label>
+                  <PasswordInput
+                    en={en}
+                    id="auth-confirmation"
+                    visibilityLabel={T("确认密码", "password confirmation")}
                     autoComplete="new-password"
                     required
                     disabled={busy}
@@ -347,6 +377,22 @@ export function Login({
                     }}
                     onChange={(e) => setConfirmation(e.target.value)}
                   />
+                </div>
+              )}
+              {mode === "login" && (
+                <label className="auth-remember">
+                  <input
+                    type="checkbox"
+                    checked={rememberMe}
+                    disabled={busy}
+                    onChange={(e) => {
+                      const checked = e.target.checked;
+                      setRememberMe(checked);
+                      localStorage.setItem(rememberKey, String(checked));
+                      if (!checked) localStorage.removeItem(usernameKey);
+                    }}
+                  />
+                  {T("记住我（30 天）", "Remember me (30 days)")}
                 </label>
               )}
               {(localError ||

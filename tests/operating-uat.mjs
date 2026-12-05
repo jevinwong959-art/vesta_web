@@ -478,6 +478,27 @@ test(
           .waitFor({ state: "hidden" });
       };
       const owner = await page();
+      const accountInput = owner.getByLabel("账号", { exact: true });
+      const loginPassword = owner.getByLabel("密码", { exact: true });
+      await accountInput.focus();
+      await owner.keyboard.press("Tab");
+      assert(
+        await loginPassword.evaluate(
+          (input) => input === document.activeElement,
+        ),
+      );
+      await owner.keyboard.press("Shift+Tab");
+      assert(
+        await accountInput.evaluate(
+          (input) => input === document.activeElement,
+        ),
+      );
+      await loginPassword.fill(password);
+      await owner.getByRole("button", { name: /显示密码/ }).click();
+      assert.equal(await loginPassword.getAttribute("type"), "text");
+      assert.equal(await loginPassword.inputValue(), password);
+      await owner.getByRole("button", { name: /隐藏密码/ }).click();
+      assert.equal(await loginPassword.getAttribute("type"), "password");
       const overviewRequests = [];
       const captureTradeRequest = (request) =>
         overviewRequests.push(new URL(request.url()).pathname);
@@ -1511,6 +1532,37 @@ test(
       await resetPage.locator("input[type=password]").fill(password + "2");
       await resetPage.locator(".login-submit").click();
       await resetPage.locator(".workspace").waitFor();
+      await resetPage.setViewportSize({ width: 390, height: 844 });
+      await button(resetPage, "修改密码").click();
+      const changeDialog = resetPage.getByRole("dialog", { name: "修改密码" });
+      const currentInput = changeDialog.getByLabel("当前密码", { exact: true });
+      const newInput = changeDialog.getByLabel("新密码", { exact: true });
+      const savePassword = button(changeDialog, "保存新密码");
+      await currentInput.fill(password);
+      await newInput.fill(password + "3");
+      await savePassword.click();
+      await changeDialog.getByRole("alert").waitFor();
+      assert.match(
+        await changeDialog.getByRole("alert").innerText(),
+        /当前密码不正确/,
+      );
+      await currentInput.fill(password + "2");
+      await savePassword.click();
+      await changeDialog.waitFor({ state: "hidden" });
+      await resetPage.getByText("密码已修改", { exact: true }).waitFor();
+      assert((await resetPage.request.get(origin + "/api/v1/me")).ok());
+      const signedOut = await page();
+      await signedOut.getByLabel("账号", { exact: true }).fill("procurement");
+      const signInPassword = signedOut.getByLabel("密码", { exact: true });
+      await signInPassword.fill(password + "2");
+      const rejectedLogin = signedOut.waitForResponse(
+        (response) => response.url() === origin + "/api/v1/login",
+      );
+      await signedOut.locator(".login-submit").click();
+      assert.equal((await rejectedLogin).status(), 401);
+      await signInPassword.fill(password + "3");
+      await signedOut.locator(".login-submit").click();
+      await signedOut.locator(".workspace").waitFor();
       const so = (
         await db.query(
           "SELECT data FROM records WHERE kind='orders' AND data->>'status'='completed'",
