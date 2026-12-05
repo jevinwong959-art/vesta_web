@@ -332,9 +332,8 @@ test(
       assert(overviewRequests.includes("/api/v1/data/tradeAccess"));
       assert(!overviewRequests.includes("/api/v1/trade/workspace"));
       await nav(owner, "销售提成");
-      await owner
-        .getByText("暂无可见订单。已有订单会自动列入提成明细。")
-        .waitFor();
+      await owner.getByRole("heading", { name: "销售人员业绩" }).waitFor();
+      assert.equal(await owner.locator(".commission-record").count(), 0);
       assert.equal(await owner.locator(".trade-panel form").count(), 0);
       await nav(owner, "客户与跟进");
       await owner
@@ -800,16 +799,27 @@ test(
       }
       await receipt("3360", "FICTION-BALANCE");
       await nav(owner, "销售提成");
+      await button(owner, "seller").click();
       const ledger = owner.locator(".commission-record").first();
       await ledger.getByRole("button", { name: "提成详情" }).click();
       await ledger.getByLabel("订单类别").selectOption("custom");
       await ledger.getByRole("button", { name: "确认并锁定费率" }).click();
-      await owner
-        .locator(".commission-rollup .payable-value")
-        .filter({ hasText: "240.00" })
-        .waitFor();
+      const personalTotals = owner.locator(".comm-personal-totals");
+      await personalTotals.getByText("240.00", { exact: true }).waitFor();
+      const payout = ledger.locator("form").filter({
+        has: owner.getByRole("heading", { name: "登记发放" }),
+      });
+      await payout.getByLabel("付款参考号").fill("COM-UAT-700");
+      await payout.getByLabel("发放金额").fill("100");
+      await payout.getByLabel("付款日期").fill("2026-12-05");
+      await button(payout, "保存").click();
+      await ledger.getByText(/COM-UAT-700/).waitFor();
+      await personalTotals.getByText("可发 140.00", { exact: true }).waitFor();
       await refresh(sales);
       await nav(sales, "销售提成");
+      await sales.getByRole("heading", { name: "我的销售业绩" }).waitFor();
+      assert.equal(await button(sales, "返回人员总览").count(), 0);
+      assert.equal(await button(sales, "默认提成率").count(), 0);
       await sales.locator(".commission-record .ledger-link").first().click();
       await sales.getByRole("heading", { name: /订单详情/ }).waitFor();
       await sales
@@ -835,6 +845,14 @@ test(
       );
       if (process.env.VESTA_UI_CAPTURE)
         await owner.screenshot({ path: join(root, "commissions-390.png") });
+      await button(owner, "返回人员总览").click();
+      await button(owner, "seller").waitFor();
+      await owner.getByText("部分发放", { exact: true }).waitFor();
+      assert(
+        await owner.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      );
       await owner.setViewportSize({ width: 1440, height: 960 });
       await refresh(owner);
       await nav(owner, "合同档案");
@@ -916,11 +934,24 @@ test(
         })
         .png()
         .toBuffer();
-      await owner.locator("input[type=file]").setInputFiles({
+      const fixturePhoto = {
         name: "fixture.png",
         mimeType: "image/png",
         buffer: image,
-      });
+      };
+      assert.equal(await button(owner, "发起询价").count(), 0);
+      assert.equal(await owner.locator("input[type=file]").count(), 0);
+      await button(owner, "编辑").click();
+      const editor = owner.getByRole("dialog");
+      await editor.locator('input[type="file"]').setInputFiles(fixturePhoto);
+      await button(editor, "取消 / Cancel").click();
+      assert.equal(
+        await owner.locator('img[src*="/api/v1/products/"]').count(),
+        0,
+      );
+      await button(owner, "编辑").click();
+      await editor.locator('input[type="file"]').setInputFiles(fixturePhoto);
+      await save(owner);
       await owner.locator('img[src*="/api/v1/products/"]').waitFor();
       await nav(owner, "经营总览");
       await reconcileCards(owner);

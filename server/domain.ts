@@ -32,6 +32,7 @@ import {
   rights,
 } from "./trade-finance";
 import { cataloguePricing } from "./pricing";
+import { withProductPhoto } from "./product-photo";
 import { latestRate, stale, refreshRates, chinaDay } from "./fx";
 
 const text = z.string().trim().min(1).max(500);
@@ -332,6 +333,24 @@ export async function action(
     return refreshRates(u.id);
   }
   const b = (body || {}) as any;
+  if (
+    actionName === "product-photo" ||
+    (actionName === "product-save" && b.photoContent !== undefined)
+  ) {
+    allow(u, ["owner", "manager"]);
+    return withProductPhoto(b.photoContent, (photo) =>
+      performAction(u, actionName, b, photo),
+    );
+  }
+  return performAction(u, actionName, b);
+}
+
+async function performAction(
+  u: User,
+  actionName: string,
+  b: any,
+  photo?: string,
+) {
   const result = await transaction(async (db) => {
     let out: RecordData;
     switch (actionName) {
@@ -437,6 +456,11 @@ export async function action(
         });
         break;
       }
+      case "product-photo": {
+        const p = await required(db, "products", text.parse(b.id));
+        out = await db.put("products", { ...p, photo });
+        break;
+      }
       case "product-save": {
         allow(u, ["owner", "manager"]);
         const v = z
@@ -446,6 +470,7 @@ export async function action(
             name: text,
             en: text,
             category: text,
+            listed: z.boolean().optional(),
             unit: z.string().trim().min(1).max(20).optional(),
             spec: z.string().max(500).optional(),
             specEn: z.string().max(500).optional(),
@@ -479,6 +504,7 @@ export async function action(
           ...old,
           ...v,
           id: v.id || uid("P"),
+          ...(photo ? { photo } : {}),
           cost:
             u.role === "owner"
               ? (v.cost ?? old?.cost ?? null)

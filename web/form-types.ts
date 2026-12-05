@@ -14,4 +14,5 @@ export type Form = {
   quote?: boolean;
   items?: any[];
   allocations?: { order: string; amount: number }[];
+  productPhoto?: { src?: string };
 };

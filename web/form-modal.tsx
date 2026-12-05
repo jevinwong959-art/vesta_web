@@ -1,5 +1,5 @@
 import Decimal from "decimal.js";
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { X, Plus } from "lucide-react";
 import { fmt as money } from "./workspace";
 import type { Form } from "./form-types";
@@ -33,6 +33,10 @@ export default function FormModal({
     [allocations, setAllocations] = useState(form.allocations || []),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const [photo, setPhoto] = useState("");
+  const [photoReading, setPhotoReading] = useState(false);
+  const photoReader = useRef<FileReader | null>(null);
+  useEffect(() => () => photoReader.current?.abort(), []);
   const quoteFx = values.fxId
     ? rates.find((r) => r.id === values.fxId)
     : products[0]?.pricingFx;
@@ -54,6 +58,7 @@ export default function FormModal({
           <h2>{form.title}</h2>
           <button
             className="icon-btn"
+            disabled={busy}
             aria-label={en ? "Close" : "关闭"}
             onClick={onClose}
           >
@@ -68,6 +73,7 @@ export default function FormModal({
             try {
               await form.submit({
                 ...values,
+                ...(photo ? { photoContent: photo.split(",")[1] } : {}),
                 ...(form.quote ? { items } : {}),
                 ...(form.allocations ? { allocations } : {}),
               });
@@ -81,6 +87,75 @@ export default function FormModal({
           }}
         >
           <div className="modal-body">
+            {form.productPhoto && (
+              <div className="product-photo-editor">
+                {photo || form.productPhoto.src ? (
+                  <img
+                    src={photo || form.productPhoto.src}
+                    alt={en ? "Product preview" : "商品图片预览"}
+                  />
+                ) : (
+                  <span className="product-photo-empty">
+                    {en ? "No image" : "暂无图片"}
+                  </span>
+                )}
+                <div>
+                  <label>
+                    {en ? "Product photo" : "商品照片"}
+                    <input
+                      type="file"
+                      accept="image/jpeg,image/png,image/webp"
+                      disabled={busy}
+                      onChange={(event) => {
+                        const input = event.currentTarget;
+                        const file = input.files?.[0];
+                        photoReader.current?.abort();
+                        setPhotoReading(false);
+                        setPhoto("");
+                        setError("");
+                        input.setCustomValidity("");
+                        if (!file) return;
+                        const fail = (message: string) => {
+                          input.setCustomValidity(message);
+                          setError(message);
+                          setPhotoReading(false);
+                        };
+                        if (file.size > 5 * 1024 * 1024) {
+                          fail(
+                            en
+                              ? "Choose an image up to 5 MB."
+                              : "请选择不超过 5 MB 的图片。",
+                          );
+                          return;
+                        }
+                        const reader = new FileReader();
+                        photoReader.current = reader;
+                        reader.onload = () => {
+                          if (photoReader.current !== reader) return;
+                          setPhoto(String(reader.result));
+                          setPhotoReading(false);
+                        };
+                        reader.onerror = () =>
+                          fail(
+                            en
+                              ? "Could not read the image."
+                              : "无法读取所选图片。",
+                          );
+                        setPhotoReading(true);
+                        reader.readAsDataURL(file);
+                      }}
+                    />
+                  </label>
+                  <small>
+                    {photo
+                      ? en
+                        ? "New photo · pending save"
+                        : "新图片 · 待保存"
+                      : "JPEG / PNG / WebP · 5 MB"}
+                  </small>
+                </div>
+              </div>
+            )}
             <div className="form-grid">
               {form.fields.map((f) => (
                 <React.Fragment key={f.key}>
@@ -419,10 +494,15 @@ export default function FormModal({
             )}
           </div>
           <div className="modal-actions">
-            <button type="button" className="btn" onClick={onClose}>
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={onClose}
+            >
               取消 / Cancel
             </button>
-            <button className="btn primary" disabled={busy}>
+            <button className="btn primary" disabled={busy || photoReading}>
               {busy ? "保存中…" : "确认保存 / Save"}
             </button>
           </div>

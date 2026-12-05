@@ -4,7 +4,6 @@ import { z } from "zod";
 import { commissionAmounts } from "./commission-calculation";
 import { User, allow } from "./auth";
 import { Store, uid, type RecordData } from "./db";
-import { canCustomer } from "./domain";
 import { businessNow } from "./clock";
 import { rights, must, cents } from "./trade-finance";
 import { label, payment, date, reject } from "./trade-finance";
@@ -68,8 +67,15 @@ export async function commissionRows(db: Store, u: User) {
     const customer = visibleCustomers.get(o.customer);
     if (!customer) continue;
     const salesperson =
-      o.commissionOwner || o.customerSnapshot?.owner || customer.owner;
-    if (u.role === "sales" && salesperson !== u.id) continue;
+      o.commissionOwner ||
+      o.customerSnapshot?.owner ||
+      o.owner ||
+      customer.owner;
+    if (
+      (u.role === "sales" && salesperson !== u.id) ||
+      (teamOwners && !teamOwners.has(salesperson))
+    )
+      continue;
     const sums = collections.get(o.id);
     const collected = sums?.total ?? 0,
       known = sums?.deposit ?? 0,
@@ -94,6 +100,18 @@ export async function commissionRows(db: Store, u: User) {
       customerName: o.customerSnapshot?.name || customer.name || o.customer,
       customerNameEn: o.customerSnapshot?.en || customer.en,
       orderDate: o.confirmedAt || o.createdAt,
+      status: o.status,
+      items: (o.items || []).map((item: RecordData) => ({
+        product: item.product,
+        name: item.name,
+        en: item.en,
+        sku: item.sku,
+        spec: item.spec,
+        specEn: item.specEn,
+        unit: item.unit,
+        qty: item.qty,
+        price: item.price,
+      })),
       salesperson,
       pi: o.piNumber,
       po: o.poNumber,
@@ -106,7 +124,7 @@ export async function commissionRows(db: Store, u: User) {
       releaseBasisCents,
       ...commissionAmounts(
         o.total,
-        o.commissionCategory ? o.commissionRate : 0,
+        o.status !== "cancelled" && o.commissionCategory ? o.commissionRate : 0,
         releaseBasisCents,
         paid,
       ),
@@ -115,6 +133,59 @@ export async function commissionRows(db: Store, u: User) {
     });
   }
   return rows;
+}
+
+function commissionTotals(rows: RecordData[]) {
+  return [...new Set<string>(rows.map((row) => row.currency))]
+    .sort()
+    .map((currency) => {
+      const group = rows.filter((row) => row.currency === currency);
+      const sales = group.filter((row) => row.status !== "cancelled");
+      const sum = (field: string, source = group) =>
+        source.reduce((total, row) => total + cents(row[field]), 0) / 100;
+      return {
+        currency,
+        orderCount: sales.length,
+        salesTotal: sum("orderTotal", sales),
+        collected: sum("collected"),
+        due: sum("due"),
+        earned: sum("earned"),
+        payable: sum("payable"),
+        paid: sum("paid"),
+        overpaid: sum("overpaid"),
+        unclassifiedCount: sales.filter((row) => !row.category).length,
+      };
+    });
+}
+
+export async function commissionPeople(db: Store, u: User, rows: RecordData[]) {
+  allow(u, ["owner", "manager", "sales"]);
+  const byPerson = new Map<string, RecordData[]>();
+  for (const row of rows) {
+    const group = byPerson.get(row.salesperson);
+    if (group) group.push(row);
+    else byPerson.set(row.salesperson, [row]);
+  }
+  const staff = await db.client.query<{
+    id: string;
+    name: string;
+    active: boolean;
+  }>(
+    `SELECT id, name, active FROM users
+     WHERE ((active AND role='sales') OR id=ANY($3::text[]))
+       AND ($1='owner' OR ($1='manager' AND team=$2) OR ($1='sales' AND id=$4))
+     ORDER BY name, id`,
+    [u.role, u.team, [...byPerson.keys()], u.id],
+  );
+  const people = new Map(staff.rows.map((person) => [person.id, person]));
+  // Imported historical orders can refer to an account no longer in the directory.
+  for (const id of byPerson.keys()) {
+    if (!people.has(id)) people.set(id, { id, name: id, active: false });
+  }
+  return [...people.values()].map((person) => ({
+    ...person,
+    totals: commissionTotals(byPerson.get(person.id) || []),
+  }));
 }
 export async function commissionAction(
   db: Store,
@@ -133,7 +204,8 @@ export async function commissionAction(
     });
   }
   const o = await must(db, "orders", b.id);
-  if (!(await canCustomer(db, u, o.customer))) throw new ForbiddenException();
+  const row = (await commissionRows(db, u)).find((r) => r.id === o.id);
+  if (!row) throw new ForbiddenException();
   if (action === "commission-classify") {
     const category = z.enum(["custom", "standard"]).parse(b.category);
     if (o.commissionCategory && o.commissionCategory !== category)
@@ -143,11 +215,9 @@ export async function commissionAction(
         reject("提成预览已更新，请刷新后重新核对");
       return { id: o.id, category };
     }
-    const c = await must(db, "customers", o.customer),
-      rates = await commissionRates(db);
+    if (o.status === "cancelled") reject("已取消订单");
+    const rates = await commissionRates(db);
     if (b.expected) {
-      const row = (await commissionRows(db, u)).find((r) => r.id === o.id);
-      if (!row) throw new ForbiddenException();
       const preview = commissionAmounts(
         o.total,
         rates[category],
@@ -163,7 +233,7 @@ export async function commissionAction(
     }
     await db.put("orders", {
       ...o,
-      commissionOwner: o.customerSnapshot?.owner || c.owner,
+      commissionOwner: row.salesperson,
       commissionCategory: category,
       commissionRate: rates[category],
     });
@@ -180,8 +250,7 @@ export async function commissionAction(
       reject("提成付款参考号重复");
     return prior;
   }
-  const row = (await commissionRows(db, u)).find((r) => r.id === o.id);
-  if (!row || amount > row.payable) reject("超过可发提成");
+  if (amount > row.payable) reject("超过可发提成");
   return db.put("commissionPayouts", {
     id: uid("CP"),
     order: o.id,
@@ -257,6 +326,7 @@ export async function salesWorkbook(db: Store, u: User, selected: string[]) {
       "已核实回款",
       "客户",
       "订单日期",
+      "订单状态",
     ]);
     receipts.addRow([
       "销售",
@@ -284,22 +354,18 @@ export async function salesWorkbook(db: Store, u: User, selected: string[]) {
     const currencyRows = scoped.filter((row) => row.currency === currency);
     for (const person of new Set(currencyRows.map((row) => row.salesperson))) {
       const group = currencyRows.filter((row) => row.salesperson === person);
+      const [total] = commissionTotals(group);
       summary.addRow([
         names.get(person) || person,
         currency,
-        group.length,
-        ...[
-          "orderTotal",
-          "collected",
-          "due",
-          "earned",
-          "paid",
-          "payable",
-          "overpaid",
-        ].map(
-          (field) =>
-            group.reduce((sum, row) => sum + cents(row[field]), 0) / 100,
-        ),
+        total.orderCount,
+        total.salesTotal,
+        total.collected,
+        total.due,
+        total.earned,
+        total.paid,
+        total.payable,
+        total.overpaid,
       ]);
     }
     for (const r of currencyRows) {
@@ -314,6 +380,7 @@ export async function salesWorkbook(db: Store, u: User, selected: string[]) {
         r.collected,
         r.customerName,
         r.orderDate,
+        r.status,
       ]);
       commissions.addRow([
         name,

@@ -2560,3 +2560,136 @@ test("shared quotation pricing updates both products atomically and rejects stal
     undefined,
   );
 });
+test("commission overview groups by salesperson and currency and enforces both customer and team scope", async () => {
+  const { Store } = await import("../dist/server/db.js");
+  const store = new Store(client);
+  for (const [id, team, active] of [
+    ["S700-zero", "default", true],
+    ["S700-away", "other-team", true],
+    ["S700-retired", "default", false],
+  ]) {
+    await client.query(
+      "INSERT INTO users(id,username,name,role,password,team,active) VALUES($1,$1,$1,'sales','fixture',$2,$3)",
+      [id, team, active],
+    );
+  }
+  const customer = await store.put("customers", {
+    id: "C700-local",
+    owner: "sales",
+  });
+  const foreign = await store.put("customers", {
+    id: "C700-foreign",
+    owner: "S700-away",
+  });
+  const item = {
+    product: "P700",
+    name: "Fixture",
+    qty: 2,
+    price: 50,
+    sku: "SKU700",
+    cost: 1,
+  };
+  const source = {
+    customer: customer.id,
+    status: "confirmed",
+    currency: "CNY",
+    depositPct: 30,
+    total: 100,
+    owner: "S700-retired",
+    items: [item],
+    commissionCategory: "custom",
+    commissionRate: 5,
+  };
+  const insertOrder = (id, override) =>
+    store.put("orders", { ...source, id, ...override });
+  await insertOrder("O700-paid", {});
+  await insertOrder("O700-pending", {
+    currency: "USD",
+    commissionCategory: undefined,
+  });
+  await insertOrder("O700-cancelled", { status: "cancelled" });
+  await insertOrder("O700-outside-person", { commissionOwner: "S700-away" });
+  await insertOrder("O700-outside-customer", {
+    commissionOwner: "sales",
+    customer: foreign.id,
+  });
+  await insertOrder("O700-mine", { commissionOwner: "sales" });
+  await store.put("receipts", {
+    id: "R700",
+    status: "verified",
+    allocations: [{ order: "O700-paid", amount: 100 }],
+  });
+  await store.put("commissionPayouts", {
+    id: "P700",
+    order: "O700-paid",
+    amount: 2,
+    currency: "CNY",
+    reference: "PAY700",
+  });
+  const path = "trade/workspace?section=commissions";
+  const [owner, manager, sales] = await Promise.all(
+    ["owner", "manager", "sales"].map((actor) => request(actor, path)),
+  );
+  await request("buyer", path, undefined, 403);
+  const person = (view, id) => view.commissionPeople.find((p) => p.id === id);
+  const retired = person(owner, "S700-retired");
+  assert.equal(retired.active, false);
+  assert.deepEqual(retired.totals, [
+    {
+      currency: "CNY",
+      orderCount: 1,
+      salesTotal: 100,
+      collected: 100,
+      due: 5,
+      earned: 5,
+      payable: 3,
+      paid: 2,
+      overpaid: 0,
+      unclassifiedCount: 0,
+    },
+    {
+      currency: "USD",
+      orderCount: 1,
+      salesTotal: 100,
+      collected: 0,
+      due: 0,
+      earned: 0,
+      payable: 0,
+      paid: 0,
+      overpaid: 0,
+      unclassifiedCount: 1,
+    },
+  ]);
+  assert.deepEqual(person(manager, "S700-zero").totals, []);
+  assert.deepEqual(person(manager, "S700-retired"), retired);
+  assert.ok(person(owner, "S700-away"));
+  assert.equal(person(manager, "S700-away"), undefined);
+  const ids = (view) =>
+    view.commissionSummary
+      .map((r) => r.id)
+      .filter((id) => id.startsWith("O700-"));
+  assert.equal(ids(owner).length, 6);
+  assert.deepEqual(ids(sales), ["O700-mine"]);
+  assert.deepEqual(
+    sales.commissionPeople.map((p) => p.id),
+    ["sales"],
+  );
+  assert.deepEqual(
+    sales.tradeStaff.map((p) => p.id),
+    ["sales"],
+  );
+  assert.ok(
+    !ids(manager).includes("O700-outside-person") &&
+      !ids(manager).includes("O700-outside-customer"),
+  );
+  const [visibleItem] = sales.commissionSummary.find(
+    (r) => r.id === "O700-mine",
+  ).items;
+  assert.deepEqual(visibleItem, {
+    product: "P700",
+    name: "Fixture",
+    sku: "SKU700",
+    qty: 2,
+    price: 50,
+  });
+});

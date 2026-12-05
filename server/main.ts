@@ -33,7 +33,6 @@ import { pool, migrate, read, transaction, uid } from "./db";
 import { referenceDate } from "./clock";
 import { PDFDocument } from "pdf-lib";
 import { quotationPdf } from "./quotation";
-import sharp from "sharp";
 import { signatureFields } from "./domain";
 import { enqueueMail, deliverMail, notifyCompany } from "./mail";
 import { dailyBackup } from "./backup";
@@ -599,7 +598,8 @@ class Api {
     const u = await authenticate(req.cookies.vesta_session);
     const { rights, financeRows } = await import("./trade-finance");
     const { tasks } = await import("./tasks"),
-      { commissionRows, commissionRates } = await import("./commissions");
+      { commissionRows, commissionRates, commissionPeople } =
+        await import("./commissions");
     return read(async (db) => {
       const access = await rights(db, u);
       if (
@@ -616,7 +616,7 @@ class Api {
         throw new BadRequestException("Unknown workspace section");
       const includes = (name: string) => !section || section === name;
       const data: Record<string, unknown[]> = { tradeAccess: [access] };
-      if (section !== "settings") {
+      if (section !== "settings" && section !== "commissions") {
         const staff = await db.client.query(
           "SELECT id,name FROM users WHERE active AND role<>'customer' AND ($1 OR team=$2 OR id=$3) ORDER BY name",
           [
@@ -632,7 +632,13 @@ class Api {
       if (includes("customers") || section === "tasks")
         data.tasks = await tasks(db, u);
       if (includes("commissions")) {
-        data.commissionSummary = await commissionRows(db, u);
+        const rows = await commissionRows(db, u);
+        const people = await commissionPeople(db, u, rows);
+        data.commissionSummary = rows;
+        data.commissionPeople = people;
+        if (section === "commissions") {
+          data.tradeStaff = people.map(({ id, name }) => ({ id, name }));
+        }
         data.commissionRates = [await commissionRates(db)];
       }
       if (includes("settings") && u.role === "owner")
@@ -772,46 +778,11 @@ class Api {
     @Body() b: any,
   ) {
     const u = await this.writeUser(req);
-    allow(u, ["owner", "manager"]);
-    const raw = Buffer.from(
-      z
-        .string()
-        .max(7 * 1024 * 1024)
-        .parse(b.content),
-      "base64",
-    );
-    if (raw.length > 5 * 1024 * 1024) throw new BadRequestException("图片过大");
-    let image: Buffer;
-    try {
-      const input = sharp(raw, { limitInputPixels: 24000000 });
-      if (
-        !["png", "jpeg", "webp"].includes((await input.metadata()).format || "")
-      )
-        throw Error();
-      image = await input
-        .rotate()
-        .resize({
-          width: 1600,
-          height: 1600,
-          fit: "inside",
-          withoutEnlargement: true,
-        })
-        .webp()
-        .toBuffer();
-    } catch {
-      throw new BadRequestException("请选择有效的 JPEG、PNG 或 WebP 图片");
-    }
-    return transaction(async (db) => {
-      const p = await db.get("products", id);
-      if (!p) throw new BadRequestException("商品不存在");
-      const path = resolve(process.env.UPLOAD_DIR || ".local/uploads");
-      await mkdir(path, { recursive: true });
-      const photo = uid("IMG") + ".webp";
-      await writeFile(resolve(path, photo), image, { flag: "wx" });
-      await db.put("products", { ...p, photo });
-      await db.audit(u.id, "product-photo", id);
-      return { id, photo };
+    const result = await action(u, "product-photo", {
+      id,
+      photoContent: b.content,
     });
+    return { id, photo: result.photo };
   }
   @Get("products/:id/photo") async readPhoto(
     @Param("id") id: string,

@@ -195,7 +195,10 @@ const navigation = [
 ] as const;
 function productImage(p: Row) {
   return p.photo
-    ? "/api/v1/products/" + encodeURIComponent(p.id) + "/photo"
+    ? "/api/v1/products/" +
+        encodeURIComponent(p.id) +
+        "/photo?v=" +
+        encodeURIComponent(p.photo)
     : p.kind || productKinds[p.sku]
       ? "/products/" + (p.kind || productKinds[p.sku]) + ".svg"
       : undefined;
@@ -248,6 +251,7 @@ function Session({ end }: { end: () => void }) {
     T = (zh: string, english: string) => (en ? english : zh);
   const portal = user?.role === "customer",
     sales = ["owner", "manager", "sales"].includes(user?.role || ""),
+    canEditProducts = ["owner", "manager"].includes(user?.role || ""),
     finance = user?.role === "owner",
     warehouse = user?.role === "manager";
   const { navigationRef, triggerRef } = useMobileNavigation(
@@ -686,11 +690,17 @@ function Session({ end }: { end: () => void }) {
     );
   }
   function createProduct(p?: Row) {
-    openForm(
-      T("产品资料", "Product details"),
-      [
-        { key: "sku", label: "SKU", value: p?.sku },
-        { key: "name", label: "中文名称", value: p?.name },
+    setForm({
+      title: p ? T("编辑商品", "Edit product") : T("新增商品", "New product"),
+      productPhoto: { src: p && productImage(p) },
+      fields: [
+        {
+          key: "sku",
+          label: "SKU",
+          value: p?.sku,
+          section: T("商品资料", "Product details"),
+        },
+        { key: "name", label: T("中文名称", "Chinese name"), value: p?.name },
         { key: "en", label: "English name", value: p?.en },
         { key: "spec", label: "规格", value: p?.spec || "", required: false },
         {
@@ -699,10 +709,15 @@ function Session({ end }: { end: () => void }) {
           value: p?.specEn || "",
           required: false,
         },
-        { key: "safe", label: "安全库存", type: "number", value: p?.safe || 0 },
+        {
+          key: "safe",
+          label: T("安全库存", "Safety stock"),
+          type: "number",
+          value: p?.safe || 0,
+        },
         {
           key: "warehouse",
-          label: "仓位",
+          label: T("仓位", "Warehouse"),
           value: p?.warehouse || "",
           required: false,
         },
@@ -716,6 +731,15 @@ function Session({ end }: { end: () => void }) {
             ]
           : []),
         { key: "category", label: "分类 / Category", value: p?.category },
+        {
+          key: "listed",
+          label: T("上架状态", "Catalogue visibility"),
+          value: p?.listed === false ? "no" : "yes",
+          options: [
+            { value: "yes", label: T("已上架", "Listed") },
+            { value: "no", label: T("已下架", "Unlisted") },
+          ],
+        },
         {
           key: "unit",
           label: "计价单位 / Pricing unit",
@@ -735,7 +759,8 @@ function Session({ end }: { end: () => void }) {
                 key: "cost",
                 label: "成本 CNY（受限）",
                 type: "number",
-                value: p?.cost || 0,
+                value: p?.cost ?? "",
+                required: false,
               },
             ]
           : []),
@@ -746,9 +771,14 @@ function Session({ end }: { end: () => void }) {
           value: p?.lead || 15,
         },
       ],
-      "product-save",
-      p ? { id: p.id } : {},
-    );
+      submit: (values) =>
+        run("product-save", {
+          ...values,
+          id: p?.id,
+          listed: values.listed === "yes",
+          cost: values.cost === "" ? undefined : values.cost,
+        }),
+    });
   }
   function inquiry(p?: Row) {
     if (p && !basket.some((i) => i.product === p.id))
@@ -1966,7 +1996,12 @@ function Session({ end }: { end: () => void }) {
             ].includes(page) && (
               <div
                 className={
-                  "toolbar" + (page === "orders" ? " order-toolbar" : "")
+                  "toolbar" +
+                  (page === "orders"
+                    ? " order-toolbar"
+                    : page === "products"
+                      ? " product-toolbar"
+                      : "")
                 }
               >
                 <div className="search">
@@ -1979,7 +2014,9 @@ function Session({ end }: { end: () => void }) {
                             "搜索客户、订单、PI、PO 或发票号",
                             "Search customer, order, PI, PO or invoice",
                           )
-                        : T("搜索当前记录…", "Search records…")
+                        : page === "products"
+                          ? T("搜索商品或 SKU", "Search products or SKU")
+                          : T("搜索当前记录…", "Search records…")
                     }
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
@@ -1991,7 +2028,9 @@ function Session({ end }: { end: () => void }) {
                   onChange={(e) => setStatusFilter(e.target.value)}
                 >
                   <option value="all">
-                    {T("全部状态 / 分类", "All states / categories")}
+                    {page === "products"
+                      ? T("全部分类", "All categories")
+                      : T("全部状态 / 分类", "All states / categories")}
                   </option>
                   {[
                     "confirmed",
@@ -2056,14 +2095,16 @@ function Session({ end }: { end: () => void }) {
                   !portal && (
                     <a className="btn" href={"/api/v1/export/" + page}>
                       <Download size={15} />
-                      CSV
+                      {page === "products"
+                        ? T("导出 CSV", "Export CSV")
+                        : "CSV"}
                     </a>
                   )}
                 {((page === "customers" && sales) ||
                   (page === "products" &&
                     ["owner", "manager"].includes(user.role))) && (
                   <button className="btn" onClick={() => setImportKind(page)}>
-                    导入 CSV
+                    {T("导入 CSV", "Import CSV")}
                   </button>
                 )}
               </div>
@@ -2072,30 +2113,50 @@ function Session({ end }: { end: () => void }) {
             <PricingNote product={rows("products")[0]} en={en} />
           )}
           {page === "products" && !portal && (
-            <section className="card">
+            <section className="card mobile-records product-catalogue">
               {table(
                 [
-                  "产品 / 规格",
-                  "分类",
-                  "标准售价",
-                  "起订量 / 交期",
-                  "可用库存",
-                  ...(user.role === "owner" ? ["成本（受限）"] : []),
-                  "操作",
+                  T("商品 / 规格", "Product / specifications"),
+                  T("标准售价", "List price"),
+                  T("起订量 / 交期", "MOQ / lead time"),
+                  T("可用库存", "Available stock"),
+                  ...(user.role === "owner"
+                    ? [T("成本（受限）", "Cost (restricted)")]
+                    : []),
+                  ...(canEditProducts ? [T("操作", "Actions")] : []),
                 ],
                 filtered("products").map((p) => [
                   <div className="crm-identity">
                     <span className="product-mini">
-                      <img src={productImage(p)} alt="" />
+                      {productImage(p) ? (
+                        <img src={productImage(p)} alt="" />
+                      ) : (
+                        <Package size={20} aria-hidden="true" />
+                      )}
                     </span>
                     <div>
-                      <strong>{p.name}</strong>
+                      <button
+                        className="link product-name"
+                        onClick={() => setAux({ kind: "products", row: p })}
+                      >
+                        {en ? p.en || p.name : p.name}
+                      </button>
+                      {p.listed === false && (
+                        <span className="product-unlisted">
+                          {T("已下架", "Unlisted")}
+                        </span>
+                      )}
                       <small className="sub">
-                        {p.sku} · {p.spec || p.en}
+                        {[
+                          p.sku,
+                          categoryLabel(p.category, en),
+                          en ? p.specEn || p.spec : p.spec,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
                       </small>
                     </div>
                   </div>,
-                  p.category,
                   <>
                     {productPrice(p, displayCurrency(en)) === null
                       ? T("暂无美元参考价", "USD price unavailable")
@@ -2107,7 +2168,9 @@ function Session({ end }: { end: () => void }) {
                   </>,
                   <>
                     {p.moq} {productUnit(p)}
-                    <small className="sub">{p.lead} 天</small>
+                    <small className="sub">
+                      {p.lead} {T("天", "days")}
+                    </small>
                   </>,
                   <>
                     {p.stock - p.reserved}
@@ -2119,65 +2182,16 @@ function Session({ end }: { end: () => void }) {
                       }
                     >
                       {p.stock - p.reserved < (p.safe || 0) ? "低库存 · " : ""}
-                      安全库存 {p.safe ?? "待补充"} · {p.warehouse || "未登记"}
+                      {T("安全库存", "Safety stock")} {p.safe ?? "—"} ·{" "}
+                      {p.warehouse || "—"}
                     </small>
                   </>,
                   ...(user.role === "owner"
                     ? [p.cost == null ? "待核价" : money(p.cost)]
                     : []),
-                  <div className="actions">
-                    <button
-                      className="btn"
-                      onClick={() => setAux({ kind: "products", row: p })}
-                    >
-                      资料
-                    </button>
-                    <button className="btn soft" onClick={() => inquiry(p)}>
-                      发起询价
-                    </button>
-                    {["owner", "manager"].includes(user.role) && (
-                      <>
-                        {btn(p.listed === false ? "上架" : "下架", () =>
-                          perform("product-listing", {
-                            id: p.id,
-                            listed: p.listed === false,
-                          }),
-                        )}
-                        <label>
-                          商品照片
-                          <input
-                            type="file"
-                            accept="image/jpeg,image/png,image/webp"
-                            onChange={async (e) => {
-                              const file = e.target.files?.[0];
-                              if (!file) return;
-                              try {
-                                if (file.size > 5 * 1024 * 1024)
-                                  throw Error("图片超过 5 MB");
-                                const content = await new Promise<string>(
-                                  (ok, fail) => {
-                                    const r = new FileReader();
-                                    r.onload = () =>
-                                      ok(String(r.result).split(",")[1]);
-                                    r.onerror = fail;
-                                    r.readAsDataURL(file);
-                                  },
-                                );
-                                await api("products/" + p.id + "/photo", {
-                                  content,
-                                });
-                                await load();
-                              } catch (err) {
-                                setError((err as Error).message);
-                              }
-                            }}
-                          />
-                        </label>
-                      </>
-                    )}
-                    {["owner", "manager"].includes(user.role) &&
-                      btn("编辑", () => createProduct(p))}
-                  </div>,
+                  ...(canEditProducts
+                    ? [btn(T("编辑", "Edit"), () => createProduct(p))]
+                    : []),
                 ]),
               )}
             </section>
@@ -3669,7 +3683,7 @@ function Session({ end }: { end: () => void }) {
               >
                 {T("确认接受并生成订单", "Confirm and create order")}
               </button>
-            ) : aux.kind === "products" ? (
+            ) : aux.kind === "products" && portal ? (
               <button
                 className="btn primary"
                 onClick={() => {
