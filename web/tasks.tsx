@@ -1,44 +1,57 @@
+import { useTradeLanguage, type Translate } from "./trade-language";
 import React, { useEffect, useRef, useState } from "react";
 import { TradeForm, type Field, type Entry, type Execute } from "./trade-forms";
 import { Attachment, options, currencies } from "./trade-finance";
 import { businessDay as today } from "./clock";
 type Props = { user: Entry; data: Record<string, Entry[]>; run: Execute };
-const statuses: [string, string][] = [
-  ["open", "待办"],
-  ["in_progress", "进行中"],
-  ["waiting", "等待"],
-  ["completed", "完成"],
+const taskStatuses = (T: Translate): [string, string][] => [
+  ["open", T("待办", "Open")],
+  ["in_progress", T("进行中", "In progress")],
+  ["waiting", T("等待", "Waiting")],
+  ["completed", T("完成", "Completed")],
 ];
-function taskFields(data: Props["data"], user: Entry, t: Entry): Field[] {
+function taskFields(
+  data: Props["data"],
+  user: Entry,
+  t: Entry,
+  T: Translate,
+): Field[] {
   return [
-    { key: "title", label: "任务标题", value: t.title },
+    { key: "title", label: T("任务标题", "Task title"), value: t.title },
     {
       key: "assignee",
-      label: "负责人",
+      label: T("负责人", "Assignee"),
       choices: options(data.tradeStaff || []),
       value: t.assignee || user.id,
     },
-    { key: "due", label: "截止日期", type: "date", value: t.due || today() },
+    {
+      key: "due",
+      label: T("截止日期", "Due date"),
+      type: "date",
+      value: t.due || today(),
+    },
     {
       key: "customer",
-      label: "关联客户",
+      label: T("关联客户", "Related customer"),
       choices: options(data.customers || []),
       optional: true,
       value: t.customer,
     },
     {
       key: "visibility",
-      label: "可见范围",
+      label: T("可见范围", "Visibility"),
       value: t.visibility || "private",
       choices: [
-        ["private", "创建人与负责人"],
-        ["team", "团队"],
+        ["private", T("创建人与负责人", "Creator and assignee")],
+        ["team", T("团队", "Team")],
       ],
     },
-    { key: "notes", label: "备注", value: t.notes, optional: true },
+    { key: "notes", label: T("备注", "Notes"), value: t.notes, optional: true },
   ];
 }
 export function TaskPanel({ data, user, run }: Props) {
+  const T = useTradeLanguage();
+  const statuses = taskStatuses(T);
   const [filter, setFilter] = useState("all");
   const rows = (data.tasks || []).filter(
     (t) =>
@@ -52,22 +65,25 @@ export function TaskPanel({ data, user, run }: Props) {
   return (
     <section className="card trade-panel">
       <details>
-        <summary>跟进任务 · {(data.tasks || []).length}</summary>
+        <summary>
+          {T("跟进任务 · ", "Follow-up tasks · ")}
+          {(data.tasks || []).length}
+        </summary>
         <details>
-          <summary>新建任务</summary>
+          <summary>{T("新建任务", "New task")}</summary>
           <TradeForm
-            title="任务内容"
-            fields={taskFields(data, user, {})}
+            title={T("任务内容", "Task details")}
+            fields={taskFields(data, user, {}, T)}
             save={(v) => run("task-save", v)}
           />
         </details>
         <label>
-          任务筛选{" "}
+          {T("任务筛选", "Filter tasks")}{" "}
           <select value={filter} onChange={(e) => setFilter(e.target.value)}>
             {[
-              ["all", "全部"],
-              ["mine", "分派给我"],
-              ["overdue", "逾期"],
+              ["all", T("全部", "All")],
+              ["mine", T("分派给我", "Assigned to me")],
+              ["overdue", T("逾期", "Overdue")],
               ...statuses,
             ].map(([v, l]) => (
               <option value={v} key={v}>
@@ -83,18 +99,18 @@ export function TaskPanel({ data, user, run }: Props) {
               {data.tradeStaff?.find((s) => s.id === t.assignee)?.name ||
                 t.assignee}{" "}
               · {t.due} · {statuses.find(([s]) => s === t.status)?.[1]}{" "}
-              {t.overdue && "逾期"}
+              {t.overdue && T("逾期", "Overdue")}
             </summary>
             <p>{t.notes}</p>
             {[t.creator, t.assignee].includes(user.id) ||
             user.role !== "sales" ? (
               <>
                 <TradeForm
-                  title="任务状态"
+                  title={T("任务状态", "Task status")}
                   fields={[
                     {
                       key: "status",
-                      label: "状态",
+                      label: T("状态", "Status"),
                       choices: statuses,
                       value: t.status,
                     },
@@ -102,10 +118,10 @@ export function TaskPanel({ data, user, run }: Props) {
                   save={(v) => run("task-status", { ...v, id: t.id })}
                 />
                 <details>
-                  <summary>编辑与改派</summary>
+                  <summary>{T("编辑与改派", "Edit or reassign")}</summary>
                   <TradeForm
-                    title="编辑任务"
-                    fields={taskFields(data, user, t)}
+                    title={T("编辑任务", "Edit task")}
+                    fields={taskFields(data, user, t, T)}
                     save={(v) => run("task-save", { ...v, id: t.id })}
                   />
                 </details>
@@ -126,11 +142,26 @@ export function TaskPanel({ data, user, run }: Props) {
   );
 }
 function QuickEntry({ data, user, run }: Props) {
+  const T = useTradeLanguage();
   const [raw, setRaw] = useState(""),
     [kind, setKind] = useState("task"),
     [draft, setDraft] = useState<Entry | null>(null),
-    [message, setMessage] = useState(""),
+    [message, setMessage] = useState<[string, string] | null>(null),
     [listening, setListening] = useState(false);
+  const editor = useRef<HTMLTextAreaElement>(null),
+    draftRegion = useRef<HTMLDivElement>(null),
+    returnFocus = useRef(false);
+  React.useLayoutEffect(() => {
+    if (draft) {
+      returnFocus.current = true;
+      draftRegion.current
+        ?.querySelector<HTMLInputElement>("input, select")
+        ?.focus();
+    } else if (returnFocus.current) {
+      editor.current?.focus();
+      returnFocus.current = false;
+    }
+  }, [draft]);
   const recognizer = useRef<any>(null);
   useEffect(
     () => () => {
@@ -149,7 +180,10 @@ function QuickEntry({ data, user, run }: Props) {
       (window as any).SpeechRecognition ||
       (window as any).webkitSpeechRecognition;
     if (!Speech) {
-      setMessage("浏览器未提供语音识别，可继续输入文字。");
+      setMessage([
+        "浏览器未提供语音识别，可继续输入文字。",
+        "Speech recognition is unavailable. Continue by typing.",
+      ]);
       return;
     }
     try {
@@ -161,14 +195,20 @@ function QuickEntry({ data, user, run }: Props) {
       mic.onend = () => setListening(false);
       mic.onerror = () => {
         setListening(false);
-        setMessage("未取得语音，可继续输入文字。");
+        setMessage([
+          "未取得语音，可继续输入文字。",
+          "No speech was captured. Continue by typing.",
+        ]);
       };
-      setMessage("");
+      setMessage(null);
       setListening(true);
       mic.start();
     } catch {
       setListening(false);
-      setMessage("无法启动麦克风，可继续输入文字。");
+      setMessage([
+        "无法启动麦克风，可继续输入文字。",
+        "The microphone could not start. Continue by typing.",
+      ]);
     }
   };
   const prepare = () => {
@@ -203,7 +243,7 @@ function QuickEntry({ data, user, run }: Props) {
       )?.[1],
       key: crypto.randomUUID(),
     });
-    setMessage("");
+    setMessage(null);
   };
   const openOrders = (data.orders || []).filter(
     (o) => o.status === "confirmed",
@@ -225,22 +265,31 @@ function QuickEntry({ data, user, run }: Props) {
       );
   const fields = (): Field[] => {
     if (!draft) return [];
-    if (kind === "task") return taskFields(data, user, draft);
+    if (kind === "task") return taskFields(data, user, draft, T);
     if (kind === "customer")
       return [
-        { key: "name", label: "公司名称", value: draft.name },
-        { key: "en", label: "英文名称", value: draft.en },
-        { key: "country", label: "国家／地区" },
-        { key: "contact", label: "联系人" },
-        { key: "email", label: "邮箱", type: "email", value: draft.email },
-        { key: "address", label: "地址" },
-        { key: "currency", label: "币种", choices: currencies },
+        {
+          key: "name",
+          label: T("公司名称", "Company name"),
+          value: draft.name,
+        },
+        { key: "en", label: T("英文名称", "English name"), value: draft.en },
+        { key: "country", label: T("国家／地区", "Country / region") },
+        { key: "contact", label: T("联系人", "Contact") },
+        {
+          key: "email",
+          label: T("邮箱", "Email"),
+          type: "email",
+          value: draft.email,
+        },
+        { key: "address", label: T("地址", "Address") },
+        { key: "currency", label: T("币种", "Currency"), choices: currencies },
       ];
     if (kind === "receipt")
       return [
         {
           key: "order",
-          label: "订单",
+          label: T("订单", "Order"),
           choices: options(
             openOrders.filter((o) => o.paid < o.total),
             "piNumber",
@@ -249,46 +298,58 @@ function QuickEntry({ data, user, run }: Props) {
         },
         {
           key: "amount",
-          label: "收款金额",
+          label: T("收款金额", "Amount received"),
           value: draft.amount,
           type: "number",
         },
         {
           key: "collectionKind",
-          label: "款项性质",
+          label: T("款项性质", "Payment type"),
           choices: [
-            ["deposit", "定金"],
-            ["balance", "尾款"],
+            ["deposit", T("定金", "Deposit")],
+            ["balance", T("尾款", "Balance")],
           ],
           value: /尾款|balance/i.test(raw) ? "balance" : "deposit",
         },
-        { key: "transaction", label: "银行交易号", value: draft.transaction },
+        {
+          key: "transaction",
+          label: T("银行交易号", "Bank transaction reference"),
+          value: draft.transaction,
+        },
         {
           key: "receivedAt",
-          label: "收款日期",
+          label: T("收款日期", "Date received"),
           type: "date",
           value: draft.due,
         },
-        { key: "note", label: "说明", value: draft.notes },
+        { key: "note", label: T("说明", "Note"), value: draft.notes },
       ];
     if (kind === "produce" || kind === "ship")
       return [
-        { key: "line", label: "订单／商品", choices: lineOptions(kind) },
-        { key: "qty", label: "本批数量", type: "number" },
+        {
+          key: "line",
+          label: T("订单／商品", "Order / product"),
+          choices: lineOptions(kind),
+        },
+        { key: "qty", label: T("本批数量", "Batch quantity"), type: "number" },
         ...(kind === "ship"
           ? [
               {
                 key: "mode",
-                label: "运输方式",
+                label: T("运输方式", "Shipping mode"),
                 choices: [
-                  ["express", "快递"],
-                  ["sea", "海运"],
-                  ["pickup", "自提"],
+                  ["express", T("快递", "Express")],
+                  ["sea", T("海运", "Sea")],
+                  ["pickup", T("自提", "Pickup")],
                 ] as [string, string][],
               },
-              { key: "carrier", label: "承运商" },
-              { key: "tracking", label: "运单号" },
-              { key: "container", label: "海运柜号", optional: true },
+              { key: "carrier", label: T("承运商", "Carrier") },
+              { key: "tracking", label: T("运单号", "Tracking number") },
+              {
+                key: "container",
+                label: T("海运柜号", "Container number"),
+                optional: true,
+              },
             ]
           : []),
       ];
@@ -296,7 +357,7 @@ function QuickEntry({ data, user, run }: Props) {
       return [
         {
           key: "id",
-          label: "待签收批次",
+          label: T("待签收批次", "Shipment awaiting delivery"),
           choices: options(
             (data.shipments || []).filter((s) => !s.delivered),
             "tracking",
@@ -304,16 +365,20 @@ function QuickEntry({ data, user, run }: Props) {
         },
         {
           key: "deliveredAt",
-          label: "签收日期",
+          label: T("签收日期", "Delivery date"),
           type: "date",
           value: draft.due,
         },
-        { key: "note", label: "签收说明", value: draft.notes },
+        {
+          key: "note",
+          label: T("签收说明", "Delivery note"),
+          value: draft.notes,
+        },
       ];
     return [
       {
         key: "id",
-        label: "可释放生产的订单",
+        label: T("可释放生产的订单", "Order eligible for production"),
         choices: options(releasable, "piNumber"),
         value: draft.order,
       },
@@ -323,7 +388,11 @@ function QuickEntry({ data, user, run }: Props) {
     if (!draft) return;
     if (kind === "receipt") {
       const o = openOrders.find((r) => r.id === v.order);
-      if (!o) throw Error("请选择订单");
+      if (!o)
+        throw Object.assign(Error("请选择订单"), {
+          english: "Select an order.",
+          field: "order",
+        });
       await run("receipt-create", {
         ...v,
         key: draft.key,
@@ -353,28 +422,36 @@ function QuickEntry({ data, user, run }: Props) {
       );
     setDraft(null);
     setRaw("");
-    setMessage("已保存");
+    setMessage(["已保存", "Saved"]);
   }
   return (
     <details>
-      <summary>文字／语音快速录入</summary>
+      <summary>
+        {T("文字／语音快速录入", "Quick entry by text or voice")}
+      </summary>
       <label>
-        记录类型{" "}
+        {T("记录类型", "Record type")}{" "}
         <select
           disabled={!!draft}
           value={kind}
           onChange={(e) => setKind(e.target.value)}
         >
           {[
-            ["task", "跟进任务"],
-            ["customer", "新客户"],
-            ["receipt", "回款线索"],
+            ["task", T("跟进任务", "Follow-up task")],
+            ["customer", T("新客户", "New customer")],
+            ["receipt", T("回款线索", "Receipt lead")],
             ...(user.role === "manager"
               ? [
-                  ["release", "订单释放生产"],
-                  ["produce", "订单生产入库"],
-                  ["ship", "订单发运"],
-                  ["deliver", "批次签收"],
+                  [
+                    "release",
+                    T("订单释放生产", "Release order for production"),
+                  ],
+                  [
+                    "produce",
+                    T("订单生产入库", "Receive production into stock"),
+                  ],
+                  ["ship", T("订单发运", "Dispatch order")],
+                  ["deliver", T("批次签收", "Confirm shipment delivery")],
                 ]
               : []),
           ].map(([k, v]) => (
@@ -387,34 +464,40 @@ function QuickEntry({ data, user, run }: Props) {
       {!draft ? (
         <div>
           <label>
-            录入内容{" "}
-            <textarea value={raw} onChange={(e) => setRaw(e.target.value)} />
+            {T("录入内容", "Entry text")}{" "}
+            <textarea
+              ref={editor}
+              value={raw}
+              onChange={(e) => setRaw(e.target.value)}
+            />
           </label>
           <button className="btn" onClick={listening ? stop : dictate}>
-            {listening ? "结束录音" : "语音输入"}
+            {listening
+              ? T("结束录音", "Stop recording")
+              : T("语音输入", "Dictate")}
           </button>
           <button
             className="btn"
             disabled={!raw.trim() || listening}
             onClick={prepare}
           >
-            生成草稿
+            {T("生成草稿 ", "Create draft ")}
           </button>
         </div>
       ) : (
-        <>
+        <div ref={draftRegion}>
           <TradeForm
-            title="核对草稿"
+            title={T("核对草稿", "Review draft")}
             fields={fields()}
             save={confirm}
-            submit="确认提交"
+            submit={T("确认提交", "Confirm and submit")}
           />
           <button className="btn" onClick={() => setDraft(null)}>
-            取消草稿
+            {T("取消草稿 ", "Cancel draft ")}
           </button>
-        </>
+        </div>
       )}
-      <span role="status">{message}</span>
+      <span role="status">{message && T(...message)}</span>
     </details>
   );
 }

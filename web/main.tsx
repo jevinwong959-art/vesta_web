@@ -163,6 +163,7 @@ const portalTitles: Record<string, [string, string]> = {
   notifications: ["消息中心", "Notifications"],
   profile: ["公司资料", "Company profile"],
 };
+import { TradeLanguage, errorText, type TradeError } from "./trade-language";
 import { Pricing, Identifiers } from "./trade-forms";
 import { Finance, Grants } from "./trade-finance";
 import { TaskPanel } from "./tasks";
@@ -273,7 +274,12 @@ function Session({ end }: { end: () => void }) {
         user?.csrf === activeSession.current
       )
         end();
-      throw new Error(payload.message || "Request failed");
+      throw Object.assign(new Error(payload.message || "Request failed"), {
+        code: payload.code,
+        field: payload.field,
+        english: payload.english,
+        status: r.status,
+      });
     }
     return payload;
   }
@@ -336,7 +342,7 @@ function Session({ end }: { end: () => void }) {
       const requests = kinds.map(async (k) => [k, await api("data/" + k)]);
       if (!portal) {
         requests.push(
-          api("trade/workspace").then((v) => ["tradeWorkspace", v]),
+          api("data/tradeAccess").then((v) => ["tradeAccess", v]),
           api("sales-directory").then((v) => ["salesDirectory", v]),
         );
         if (user.role === "owner")
@@ -346,10 +352,7 @@ function Session({ end }: { end: () => void }) {
           );
       }
       const next = Object.fromEntries(await Promise.all(requests));
-      if (next.tradeWorkspace) {
-        Object.assign(next, next.tradeWorkspace);
-        delete next.tradeWorkspace;
-      }
+
       if (current()) {
         setOperating(health.mode === "operations");
         setReferenceDate(health.referenceDate);
@@ -427,7 +430,52 @@ function Session({ end }: { end: () => void }) {
     const timer = setTimeout(() => setNotice(""), 5000);
     return () => clearTimeout(timer);
   }, [notice]);
-  async function run(name: string, payload: any) {
+  const section =
+    ["settings", "customers", "finance", "commissions"].includes(page) &&
+    !portal
+      ? page
+      : "";
+  const [trade, setTrade] = useState<{
+    section: string;
+    rows?: Record<string, Row[]>;
+    session?: string;
+    error?: TradeError;
+  }>({ section: "" });
+  const [retryTrade, setRetryTrade] = useState(0);
+  useEffect(() => {
+    let active = true;
+    if (!section || !user || !data.tradeAccess) {
+      setTrade({ section: "" });
+      return;
+    }
+    api("trade/workspace?section=" + section)
+      .then((rows) => {
+        if (active) setTrade({ section, session: user.csrf, rows });
+      })
+      .catch((err) => {
+        if (active) setTrade({ section, session: user.csrf, error: err });
+      });
+    return () => {
+      active = false;
+    };
+  }, [section, user, data.tradeAccess, retryTrade]);
+  const currentTrade =
+    trade.section === section && trade.session === user?.csrf;
+  const pageData =
+    currentTrade && trade.rows ? { ...data, ...trade.rows } : null;
+  const tradeFeedback =
+    currentTrade && trade.error ? (
+      <p role="alert">
+        {errorText(trade.error, T)}{" "}
+        <button className="btn" onClick={() => setRetryTrade((v) => v + 1)}>
+          {T("重试", "Retry")}
+        </button>
+      </p>
+    ) : (
+      <p role="status">{T("正在加载业务记录…", "Loading records…")}</p>
+    );
+  const runInline = (name: string, payload: any) => run(name, payload, true);
+  async function run(name: string, payload: any, inline = false) {
     setBusy(true);
     setError("");
     try {
@@ -436,7 +484,7 @@ function Session({ end }: { end: () => void }) {
       setNotice(T("已保存，业务记录已更新。", "Saved successfully."));
       return r;
     } catch (e) {
-      setError((e as Error).message);
+      if (!inline) setError((e as Error).message);
       throw e;
     } finally {
       setBusy(false);
@@ -1577,7 +1625,7 @@ function Session({ end }: { end: () => void }) {
               >
                 <button className="btn compact">
                   <Search size={14} />
-                  全局检索
+                  {T("全局检索", "Global search")}
                 </button>
               </form>
             )}
@@ -2381,24 +2429,47 @@ function Session({ end }: { end: () => void }) {
               )}
             </section>
           )}
-          {page === "customers" && !portal && (
-            <TaskPanel data={data} user={user} run={run} />
-          )}
-          {page === "commissions" && !portal && (
-            <Commissions data={data} run={run} user={user} />
-          )}
-          {page === "finance" && !portal && (
-            <Finance data={data} run={run} user={user} target={financeTarget} />
-          )}
-          {page === "settings" && user.role === "owner" && (
-            <Grants data={data} run={run} />
-          )}
-          {page === "quotes" && user.role === "owner" && (
-            <Pricing quotes={rows("quotes")} run={run} />
-          )}
-          {page === "orders" && !portal && (
-            <Identifiers orders={rows("orders")} run={run} />
-          )}
+          <TradeLanguage.Provider value={T}>
+            {page === "customers" &&
+              !portal &&
+              (pageData ? (
+                <TaskPanel data={pageData} user={user} run={runInline} />
+              ) : (
+                tradeFeedback
+              ))}
+            {page === "commissions" &&
+              !portal &&
+              (pageData ? (
+                <Commissions data={pageData} run={runInline} user={user} />
+              ) : (
+                tradeFeedback
+              ))}
+            {page === "finance" &&
+              !portal &&
+              (pageData ? (
+                <Finance
+                  data={pageData}
+                  run={runInline}
+                  user={user}
+                  target={financeTarget}
+                />
+              ) : (
+                tradeFeedback
+              ))}
+            {page === "settings" &&
+              user.role === "owner" &&
+              (pageData ? (
+                <Grants data={pageData} run={runInline} />
+              ) : (
+                tradeFeedback
+              ))}
+            {page === "quotes" && user.role === "owner" && (
+              <Pricing quotes={rows("quotes")} run={runInline} />
+            )}
+            {page === "orders" && !portal && (
+              <Identifiers orders={rows("orders")} run={runInline} />
+            )}
+          </TradeLanguage.Provider>
           {page === "quotes" && (
             <section className="card">
               {table(
@@ -3333,7 +3404,7 @@ function Session({ end }: { end: () => void }) {
             <span>
               {T(
                 "本机工作空间 · 数据保存在 PostgreSQL",
-                "Local workspacenstration · Data stored locally · Not publicly deployed",
+                "Local workspace · Data stored in PostgreSQL",
               )}
             </span>
           </footer>

@@ -19,31 +19,61 @@ export async function commissionRows(db: Store, u: User) {
     customers = await db.all("customers"),
     receipts = await db.all("receipts"),
     payouts = await db.all("commissionPayouts");
+  const teamOwners =
+    u.role === "manager"
+      ? new Set(
+          (
+            await db.client.query("SELECT id FROM users WHERE team=$1", [
+              u.team,
+            ])
+          ).rows.map((r) => r.id),
+        )
+      : null;
+  const visibleCustomers = new Map(
+    customers
+      .filter(
+        (c) =>
+          u.role === "owner" ||
+          (teamOwners ? teamOwners.has(c.owner) : c.owner === u.id),
+      )
+      .map((c) => [c.id, c]),
+  );
+  const collections = new Map<
+    string,
+    { total: number; deposit: number; unclassified: number }
+  >();
+  for (const r of receipts) {
+    if (r.status !== "verified") continue;
+    for (const a of r.allocations || []) {
+      const sums = collections.get(a.order) || {
+        total: 0,
+        deposit: 0,
+        unclassified: 0,
+      };
+      const amount = cents(a.amount);
+      sums.total += amount;
+      if (r.collectionKind === "deposit") sums.deposit += amount;
+      if (!r.collectionKind) sums.unclassified += amount;
+      collections.set(a.order, sums);
+    }
+  }
+  const paymentsByOrder = new Map<string, RecordData[]>();
+  for (const p of payouts) {
+    const group = paymentsByOrder.get(p.order);
+    if (group) group.push(p);
+    else paymentsByOrder.set(p.order, [p]);
+  }
   const rows: RecordData[] = [];
   for (const o of orders) {
-    if (!(await canCustomer(db, u, o.customer))) continue;
+    const customer = visibleCustomers.get(o.customer);
+    if (!customer) continue;
     const salesperson =
-      o.commissionOwner ||
-      o.customerSnapshot?.owner ||
-      customers.find((c) => c.id === o.customer)?.owner;
+      o.commissionOwner || o.customerSnapshot?.owner || customer.owner;
     if (u.role === "sales" && salesperson !== u.id) continue;
-    const movements = receipts
-      .filter((r) => r.status === "verified")
-      .flatMap((r) =>
-        (r.allocations || [])
-          .filter((a: any) => a.order === o.id)
-          .map((a: any) => ({
-            kind: r.collectionKind,
-            amount: cents(a.amount),
-          })),
-      );
-    const collected = movements.reduce((n, r) => n + r.amount, 0);
-    const known = movements
-      .filter((r) => r.kind === "deposit")
-      .reduce((n, r) => n + r.amount, 0);
-    const unclassified = movements
-      .filter((r) => !r.kind)
-      .reduce((n, r) => n + r.amount, 0);
+    const sums = collections.get(o.id);
+    const collected = sums?.total ?? 0,
+      known = sums?.deposit ?? 0,
+      unclassified = sums?.unclassified ?? 0;
     const deposit =
       known +
       Math.min(
@@ -62,7 +92,7 @@ export async function commissionRows(db: Store, u: User) {
               ? due
               : Math.round((due * deposit) / cents(o.total)),
           );
-    const payoutsForOrder = payouts.filter((p) => p.order === o.id);
+    const payoutsForOrder = paymentsByOrder.get(o.id) || [];
     const paid = payoutsForOrder.reduce((n, p) => n + cents(p.amount), 0);
     rows.push({
       id: o.id,

@@ -224,7 +224,23 @@ test(
         await p.locator(".modal form").waitFor({ state: "hidden" });
       };
       const owner = await page();
+      const overviewRequests = [];
+      const captureTradeRequest = (request) =>
+        overviewRequests.push(new URL(request.url()).pathname);
+      owner.on("request", captureTradeRequest);
       await login(owner, "director");
+      await owner
+        .locator("nav")
+        .getByRole("button", { name: "应付与海运费", exact: true })
+        .waitFor();
+      owner.off("request", captureTradeRequest);
+      assert(overviewRequests.includes("/api/v1/data/tradeAccess"));
+      assert(!overviewRequests.includes("/api/v1/trade/workspace"));
+      await nav(owner, "提成与销售报表");
+      await owner
+        .getByText("当前可见范围内没有订单。订单建立后可按销售导出报表。")
+        .waitFor();
+      assert.equal(await owner.locator(".trade-panel form").count(), 0);
       await nav(owner, "客户与跟进");
       await owner.getByText("文字／语音快速录入", { exact: true }).click();
       const quick = owner
@@ -234,10 +250,18 @@ test(
       await quick.getByLabel("录入内容").fill("测试任务 2099-03-04");
       await quick.getByRole("button", { name: "生成草稿" }).click();
       assert.equal(
+        await owner.evaluate(() => document.activeElement.name),
+        "title",
+      );
+      assert.equal(
         await quick.getByLabel("截止日期").inputValue(),
         "2099-03-04",
       );
       await quick.getByRole("button", { name: "取消草稿" }).click();
+      assert.equal(
+        await owner.evaluate(() => document.activeElement.tagName),
+        "TEXTAREA",
+      );
       const taskCount = () =>
         owner.evaluate(
           async () => (await (await fetch("/api/v1/data/tasks")).json()).length,
@@ -263,6 +287,10 @@ test(
       await quick.getByLabel("任务标题").fill("已核对的虚构任务");
       await quick.getByRole("button", { name: "确认提交" }).click();
       await quick.getByText("已保存", { exact: true }).waitFor();
+      assert.equal(
+        await owner.evaluate(() => document.activeElement.tagName),
+        "TEXTAREA",
+      );
       assert.equal(await taskCount(), 1);
       await owner.evaluate(() => {
         window.SpeechRecognition = class {
@@ -289,9 +317,26 @@ test(
       await billForm.getByLabel("收款公司").fill("Fictional UAT Vendor");
       await billForm.getByLabel("发票号").fill("FIXTURE-INV-580");
       await billForm.getByLabel("开票日期").fill("2026-01-01");
-      await billForm.getByLabel("到期日").fill("2026-02-01");
+      await billForm.getByLabel("到期日").fill("2025-12-31");
       await billForm.getByLabel("币种").selectOption("USD");
       await billForm.getByLabel("金额").fill("80");
+      await billForm.getByRole("button", { name: "保存", exact: true }).click();
+      await billForm.getByText("到期日早于开票日").waitFor();
+      assert.equal(await owner.getByRole("alert").count(), 1);
+      assert.equal(
+        await owner.evaluate(() => document.activeElement.name),
+        "due",
+      );
+      assert.equal(
+        await billForm.getByLabel("到期日").getAttribute("aria-invalid"),
+        "true",
+      );
+      await button(owner, "EN").click();
+      await owner
+        .getByText("Choose a due date on or after the invoice date.")
+        .waitFor();
+      await button(owner, "中文").click();
+      await billForm.getByLabel("到期日").fill("2026-02-01");
       await billForm.getByRole("button", { name: "保存", exact: true }).click();
       await billForm.getByRole("status").waitFor();
       await nav(owner, "数据中心");

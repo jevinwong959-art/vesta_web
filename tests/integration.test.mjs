@@ -2173,6 +2173,20 @@ test("container costing through verified receipts, staged commission and sales w
     reason: "fictional reversal",
   });
   assert.equal((await summary()).overpaid, 72);
+  const workspace = await request(
+    "owner",
+    "trade/workspace?section=commissions",
+  );
+  assert.deepEqual(
+    workspace.commissionSummary.find((row) => row.id === o.id),
+    await summary(),
+  );
+  assert.equal(workspace.bills, undefined);
+  const financeView = await request("owner", "trade/workspace?section=finance");
+  const [{ finance, freight }] = await request("owner", "data/tradeAccess");
+  assert.deepEqual(financeView.tradeAccess, [{ finance, freight }]);
+  assert.equal(financeView.commissionSummary, undefined);
+  await request("owner", "trade/workspace?section=unknown", undefined, 400);
   const sales = (await summary()).salesperson;
   const download = await fetch(url + "sales-report.xlsx?sales=" + sales, {
     headers: { Cookie: users.owner.cookie },

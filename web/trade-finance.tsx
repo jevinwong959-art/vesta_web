@@ -1,11 +1,10 @@
+import { useTradeLanguage, errorText, type TradeError } from "./trade-language";
 import React, { useState } from "react";
 import { TradeForm, type Execute, type Entry, type Field } from "./trade-forms";
 export const currencies: [string, string][] = [
   ["CNY", "CNY"],
   ["USD", "USD"],
 ];
-const curr: Field = { key: "currency", label: "币种", choices: currencies },
-  amount: Field = { key: "amount", label: "金额", type: "number" };
 export const options = (
   rows: Entry[],
   field: string = "name",
@@ -20,7 +19,8 @@ export function Attachment({
   row: Entry;
   run: Execute;
 }) {
-  const [error, setError] = useState("");
+  const T = useTradeLanguage();
+  const [error, setError] = useState<TradeError | null>(null);
   return (
     <div>
       {row.attachment && (
@@ -29,7 +29,7 @@ export function Attachment({
         </a>
       )}{" "}
       <label>
-        附 PDF{" "}
+        {T("附 PDF", "Attach PDF")}{" "}
         <input
           type="file"
           accept="application/pdf"
@@ -37,11 +37,19 @@ export function Attachment({
             const file = e.target.files?.[0];
             if (!file) return;
             try {
-              if (file.size > 5 * 1024 * 1024) throw Error("请选择 5MB 内 PDF");
+              if (file.size > 5 * 1024 * 1024)
+                throw Object.assign(Error("请选择 5MB 内 PDF"), {
+                  english: "Choose a PDF up to 5 MB.",
+                });
               const content = await new Promise<string>((ok, no) => {
                 const reader = new FileReader();
                 reader.onload = () => ok(String(reader.result).split(",")[1]);
-                reader.onerror = no;
+                reader.onerror = () =>
+                  no(
+                    Object.assign(Error("文件读取失败，请重新选择。"), {
+                      english: "The file could not be read. Select it again.",
+                    }),
+                  );
                 reader.readAsDataURL(file);
               });
               await run(kind === "tasks" ? "task-file" : "trade-file", {
@@ -50,14 +58,14 @@ export function Attachment({
                 name: file.name,
                 content,
               });
-              setError("");
+              setError(null);
             } catch (err) {
-              setError(String(err));
+              setError(err as TradeError);
             }
           }}
         />
       </label>
-      {error}
+      {error && <span role="alert">{errorText(error, T)}</span>}
     </div>
   );
 }
@@ -72,6 +80,7 @@ export function Finance({
   user: Entry;
   target: { kind: string; id: string } | null;
 }) {
+  const T = useTradeLanguage();
   const access = data.tradeAccess?.[0] || {},
     [query, setQuery] = useState(target?.id || ""),
     [status, setStatus] = useState(""),
@@ -80,38 +89,61 @@ export function Finance({
   const [tab, setTab] = useState(
     target?.kind || (access.finance ? "bills" : "freights"),
   );
+  const [approvalError, setApprovalError] = useState<TradeError | null>(null);
   const finance = !!access.finance;
+  const curr: Field = {
+      key: "currency",
+      label: T("币种", "Currency"),
+      choices: currencies,
+    },
+    amount: Field = {
+      key: "amount",
+      label: T("金额", "Amount"),
+      type: "number",
+    };
+
+  const paidLabels: Record<string, string> = {
+    未付: "Unpaid",
+    部分付款: "Partially paid",
+    已付: "Paid",
+  };
   const names: Record<string, string> = {
-    bills: "供应商账单",
-    remittances: "汇款分摊",
-    freights: "海运费",
-    freightPayments: "海运付款",
+    bills: T("供应商账单", "Supplier bills"),
+    remittances: T("汇款分摊", "Remittance allocations"),
+    freights: T("海运费", "Ocean freight"),
+    freightPayments: T("海运付款", "Freight payments"),
+  };
+  const createLabels: Record<string, string> = {
+    bills: T("新增供应商账单", "Add supplier bill"),
+    remittances: T("新增汇款分摊", "Record remittance"),
+    freightPayments: T("新增海运付款", "Record freight payment"),
+    freights: T("登记或编辑海运费", "Add or edit freight charges"),
   };
   const rows = data[tab] || [],
     bills = data.bills || [],
     freights = data.freights || [],
     old = freights.find((f) => f.id === freightId);
   const common = [
-    { key: "reference", label: "付款参考号" },
-    { key: "date", label: "付款日期", type: "date" },
+    { key: "reference", label: T("付款参考号", "Payment reference") },
+    { key: "date", label: T("付款日期", "Payment date"), type: "date" },
     curr,
     amount,
   ];
   const freightFields: Field[] = [
-    { key: "forwarder", label: "货代" },
-    { key: "workNo", label: "工作号" },
+    { key: "forwarder", label: T("货代", "Forwarder") },
+    { key: "workNo", label: T("工作号", "Job number") },
     ...Object.entries({
-      carrier: "船公司",
-      blNo: "提单号",
-      origin: "起运港",
-      destination: "目的港",
-      container: "柜型／柜号",
+      carrier: T("船公司", "Shipping line"),
+      blNo: T("提单号", "Bill of lading"),
+      origin: T("起运港", "Origin port"),
+      destination: T("目的港", "Destination port"),
+      container: T("柜型／柜号", "Container type / number"),
     }).map(([key, label]) => ({ key, label, optional: true })),
-    { key: "etd", label: "预计起运", type: "date" },
-    { key: "eta", label: "预计到达", type: "date" },
+    { key: "etd", label: T("预计起运", "Estimated departure"), type: "date" },
+    { key: "eta", label: T("预计到达", "Estimated arrival"), type: "date" },
     {
       key: "handler",
-      label: "负责人",
+      label: T("负责人", "Assignee"),
       choices: options(data.tradeStaff || []),
     },
     curr,
@@ -119,6 +151,7 @@ export function Finance({
   ];
   return (
     <section className="card trade-panel">
+      {approvalError && <p role="alert">{errorText(approvalError, T)}</p>}
       <div className="toolbar">
         {Object.entries(names)
           .filter(([k]) => finance || k.startsWith("freight"))
@@ -139,17 +172,19 @@ export function Finance({
       </div>
       {(finance || tab !== "freightPayments") && (
         <details key={tab}>
-          <summary>
-            {tab === "freights" ? "登记或编辑海运费" : "新增" + names[tab]}
-          </summary>
+          <summary>{createLabels[tab]}</summary>
           {tab === "bills" && (
             <TradeForm
-              title="供应商发票"
+              title={T("供应商发票", "Supplier invoice")}
               fields={[
-                { key: "company", label: "收款公司" },
-                { key: "invoice", label: "发票号" },
-                { key: "issued", label: "开票日期", type: "date" },
-                { key: "due", label: "到期日", type: "date" },
+                { key: "company", label: T("收款公司", "Payee company") },
+                { key: "invoice", label: T("发票号", "Invoice number") },
+                {
+                  key: "issued",
+                  label: T("开票日期", "Invoice date"),
+                  type: "date",
+                },
+                { key: "due", label: T("到期日", "Due date"), type: "date" },
                 curr,
                 amount,
               ]}
@@ -159,11 +194,13 @@ export function Finance({
           {tab === "freights" && (
             <>
               <select
-                aria-label="待编辑费用"
+                aria-label={T("待编辑费用", "Freight charge to edit")}
                 value={freightId}
                 onChange={(e) => setFreight(e.target.value)}
               >
-                <option value="">新建海运费</option>
+                <option value="">
+                  {T("新建海运费", "New freight charge")}
+                </option>
                 {freights
                   .filter((f) => !f.approvedBy)
                   .map((f) => (
@@ -174,7 +211,7 @@ export function Finance({
               </select>
               <TradeForm
                 key={freightId}
-                title="航次与费用"
+                title={T("航次与费用", "Voyage and charges")}
                 fields={freightFields.map((f) => ({
                   ...f,
                   value: old?.[f.key] ?? (f.key === "handler" ? user.id : ""),
@@ -187,20 +224,24 @@ export function Finance({
           )}
           {tab === "remittances" && (
             <TradeForm
-              title="对外汇款"
+              title={T("对外汇款", "Outgoing remittance")}
               fields={[
-                { key: "company", label: "收款公司" },
+                { key: "company", label: T("收款公司", "Payee company") },
                 ...common,
                 ...Array.from({ length: allocationCount }, (_, i): Field[] => [
                   {
                     key: "bill" + i,
-                    label: "分摊账单 " + (i + 1),
+                    label: T("分摊账单 ", "Bill to allocate ") + (i + 1),
                     choices: options(
                       bills.filter((b) => b.paid < b.amount),
                       "invoice",
                     ),
                   },
-                  { key: "part" + i, label: "分摊金额", type: "number" },
+                  {
+                    key: "part" + i,
+                    label: T("分摊金额", "Allocation amount"),
+                    type: "number",
+                  },
                 ]).flat(),
               ]}
               save={(v) =>
@@ -218,22 +259,25 @@ export function Finance({
                 className="btn"
                 onClick={() => count((n) => Math.min(100, n + 1))}
               >
-                添加分摊行
+                {T("添加分摊行 ", "Add allocation ")}
               </button>
               {allocationCount > 1 && (
                 <button type="button" onClick={() => count((n) => n - 1)}>
-                  移除末行
+                  {T("移除末行 ", "Remove last allocation ")}
                 </button>
               )}
             </TradeForm>
           )}
           {tab === "freightPayments" && finance && (
             <TradeForm
-              title="登记已确认海运费的付款"
+              title={T(
+                "登记已确认海运费的付款",
+                "Record a payment for approved freight",
+              )}
               fields={[
                 {
                   key: "id",
-                  label: "海运费",
+                  label: T("海运费", "Ocean freight"),
                   choices: options(
                     freights.filter((f) => f.approvedBy && f.paid < f.amount),
                     "workNo",
@@ -248,20 +292,25 @@ export function Finance({
       )}
       <div className="toolbar">
         <input
-          aria-label="查找账单或货代"
-          placeholder="搜索货代、发票、工作号或参考号"
+          aria-label={T("查找账单或货代", "Find a bill or forwarder")}
+          placeholder={T(
+            "搜索货代、发票、工作号或参考号",
+            "Search forwarder, invoice, job or reference",
+          )}
           value={query}
           onChange={(e) => setQuery(e.target.value)}
         />
         {["freights", "bills"].includes(tab) && (
           <select
-            aria-label="付款状态"
+            aria-label={T("付款状态", "Payment status")}
             value={status}
             onChange={(e) => setStatus(e.target.value)}
           >
-            <option value="">全部状态</option>
+            <option value="">{T("全部状态", "All statuses")}</option>
             {["未付", "部分付款", "已付"].map((s) => (
-              <option key={s}>{s}</option>
+              <option key={s} value={s}>
+                {T(s, paidLabels[s])}
+              </option>
             ))}
           </select>
         )}
@@ -274,7 +323,7 @@ export function Finance({
             new URLSearchParams({ q: query, status }).toString()
           }
         >
-          导出 CSV
+          {T("导出 CSV ", "Export CSV ")}
         </a>
       </div>
       {rows
@@ -296,14 +345,14 @@ export function Finance({
               <summary>
                 {r.company || r.forwarder || r.reference} ·{" "}
                 {r.invoice || r.workNo || r.date} · {r.currency} {r.amount}{" "}
-                {state}
+                {state && T(state, paidLabels[state])}
               </summary>
               <p>
                 {r.id} ·{" "}
                 {r.paid !== undefined
-                  ? "未付 " + (r.amount - r.paid).toFixed(2)
+                  ? T("未付 ", "Unpaid ") + (r.amount - r.paid).toFixed(2)
                   : r.reference}{" "}
-                {r.due || r.eta} {r.approvedBy && "已确认"}
+                {r.due || r.eta} {r.approvedBy && T("已确认", "Approved")}
               </p>
               <p>
                 {[r.carrier, r.blNo, r.origin, r.destination, r.container]
@@ -317,10 +366,12 @@ export function Finance({
                 <button
                   className="btn"
                   onClick={() =>
-                    run("freight-approve", { id: r.id }).catch(() => {})
+                    run("freight-approve", { id: r.id })
+                      .then(() => setApprovalError(null))
+                      .catch(setApprovalError)
                   }
                 >
-                  确认海运费
+                  {T("确认海运费 ", "Approve freight ")}
                 </button>
               )}
               <Attachment kind={tab} row={r} run={run} />
@@ -337,17 +388,20 @@ export function Grants({
   data: Record<string, Entry[]>;
   run: Execute;
 }) {
+  const T = useTradeLanguage();
   const [id, setId] = useState("");
   const g = (data.tradeGrants || []).find((r) => r.id === id);
   return (
     <details className="card trade-panel">
-      <summary>财务与货代授权</summary>
+      <summary>
+        {T("财务与货代授权", "Finance and freight permissions")}
+      </summary>
       <select
-        aria-label="内部账号"
+        aria-label={T("内部账号", "Staff account")}
         value={id}
         onChange={(e) => setId(e.target.value)}
       >
-        <option value="">选择账号</option>
+        <option value="">{T("选择账号", "Select an account")}</option>
         {(data.users || [])
           .filter((u) => u.active && ["sales", "manager"].includes(u.role))
           .map((u) => (
@@ -359,13 +413,14 @@ export function Grants({
       {id && (
         <TradeForm
           key={id}
-          title="业务授权"
+          title={T("业务授权", "Business permissions")}
           fields={["finance", "freight"].map((k): Field => ({
             key: k,
-            label: k === "finance" ? "财务" : "货代",
+            label:
+              k === "finance" ? T("财务", "Finance") : T("货代", "Forwarder"),
             choices: [
-              ["yes", "允许"],
-              ["no", "关闭"],
+              ["yes", T("允许", "Allow")],
+              ["no", T("关闭", "Off")],
             ],
             value: g?.[k] ? "yes" : "no",
           }))}

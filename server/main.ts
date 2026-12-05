@@ -1,4 +1,5 @@
 import "reflect-metadata";
+import { tradeErrorDetails } from "./trade-errors";
 import "dotenv/config";
 import { NestFactory } from "@nestjs/core";
 import {
@@ -74,7 +75,12 @@ class Errors implements ExceptionFilter {
       .switchToHttp()
       .getResponse<Response>()
       .status(status)
-      .json({ message });
+      .json({
+        message,
+        ...(e instanceof ZodError
+          ? { code: "invalid_field", field: e.issues[0]?.path[0] }
+          : tradeErrorDetails(message)),
+      });
   }
 }
 const attempts = new Map<string, { n: number; at: number }>();
@@ -576,31 +582,44 @@ class Api {
     );
     res.attachment("Sales-Report.xlsx").send(bytes);
   }
-  @Get("trade/workspace") async tradeWorkspace(@Req() req: Request) {
+  @Get("trade/workspace") async tradeWorkspace(
+    @Req() req: Request,
+    @Query("section") section?: string,
+  ) {
     const u = await authenticate(req.cookies.vesta_session);
     const { rights, financeRows } = await import("./trade-finance");
     const { tasks } = await import("./tasks"),
       { commissionRows, commissionRates } = await import("./commissions");
     return read(async (db) => {
       const access = await rights(db, u);
-      const staff = await db.client.query(
-        "SELECT id,name FROM users WHERE active AND role<>'customer' AND ($1 OR team=$2 OR id=$3) ORDER BY name",
-        [access.finance || u.role === "owner", u.team, u.id],
-      );
-      const data: Record<string, unknown[]> = {
-        tradeAccess: [access],
-        tradeStaff: staff.rows,
-        tasks: await tasks(db, u),
-        commissionSummary: await commissionRows(db, u),
-        commissionRates: [await commissionRates(db)],
-      };
-      if (u.role === "owner") data.tradeGrants = await db.all("tradeGrants");
-      for (const kind of access.finance
-        ? ["bills", "remittances", "freights", "freightPayments"]
-        : access.freight
-          ? ["freights", "freightPayments"]
-          : [])
-        data[kind] = await financeRows(db, u, kind);
+      if (
+        section &&
+        !["settings", "customers", "finance", "commissions"].includes(section)
+      )
+        throw new BadRequestException("Unknown workspace section");
+      const includes = (name: string) => !section || section === name;
+      const data: Record<string, unknown[]> = { tradeAccess: [access] };
+      if (section !== "settings") {
+        const staff = await db.client.query(
+          "SELECT id,name FROM users WHERE active AND role<>'customer' AND ($1 OR team=$2 OR id=$3) ORDER BY name",
+          [access.finance || u.role === "owner", u.team, u.id],
+        );
+        data.tradeStaff = staff.rows;
+      }
+      if (includes("customers")) data.tasks = await tasks(db, u);
+      if (includes("commissions")) {
+        data.commissionSummary = await commissionRows(db, u);
+        data.commissionRates = [await commissionRates(db)];
+      }
+      if (includes("settings") && u.role === "owner")
+        data.tradeGrants = await db.all("tradeGrants");
+      if (includes("finance"))
+        for (const kind of access.finance
+          ? ["bills", "remittances", "freights", "freightPayments"]
+          : access.freight
+            ? ["freights", "freightPayments"]
+            : [])
+          data[kind] = await financeRows(db, u, kind);
       return data;
     });
   }
