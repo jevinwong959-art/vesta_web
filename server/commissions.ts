@@ -1,7 +1,7 @@
 import { ForbiddenException } from "@nestjs/common";
 import ExcelJS from "exceljs";
 import { z } from "zod";
-import Decimal from "decimal.js";
+import { commissionAmounts } from "./commission-calculation";
 import { User, allow } from "./auth";
 import { Store, uid, type RecordData } from "./db";
 import { canCustomer } from "./domain";
@@ -80,18 +80,12 @@ export async function commissionRows(db: Store, u: User) {
         unclassified,
         Math.max(0, Math.round((cents(o.total) * o.depositPct) / 100) - known),
       );
-    const due = o.commissionCategory
-      ? new Decimal(o.total).times(o.commissionRate).round().toNumber()
-      : 0;
-    const earned =
-      o.status === "cancelled" || !o.total
+    const releaseBasisCents =
+      o.status === "cancelled"
         ? 0
-        : Math.min(
-            due,
-            collected >= cents(o.total)
-              ? due
-              : Math.round((due * deposit) / cents(o.total)),
-          );
+        : collected >= cents(o.total)
+          ? cents(o.total)
+          : deposit;
     const payoutsForOrder = paymentsByOrder.get(o.id) || [];
     const paid = payoutsForOrder.reduce((n, p) => n + cents(p.amount), 0);
     rows.push({
@@ -106,11 +100,14 @@ export async function commissionRows(db: Store, u: User) {
       collected: collected / 100,
       category: o.commissionCategory || "",
       rate: o.commissionRate ?? null,
-      due: due / 100,
-      earned: earned / 100,
+      releaseBasisCents,
+      ...commissionAmounts(
+        o.total,
+        o.commissionCategory ? o.commissionRate : 0,
+        releaseBasisCents,
+        paid,
+      ),
       paid: paid / 100,
-      payable: Math.max(0, earned - paid) / 100,
-      overpaid: Math.max(0, paid - earned) / 100,
       payouts: payoutsForOrder,
     });
   }
@@ -138,9 +135,29 @@ export async function commissionAction(
     const category = z.enum(["custom", "standard"]).parse(b.category);
     if (o.commissionCategory && o.commissionCategory !== category)
       reject("已锁定订单提成类别");
-    if (o.commissionCategory) return { id: o.id, category };
+    if (o.commissionCategory) {
+      if (b.expected && b.expected.rate !== o.commissionRate)
+        reject("提成预览已更新，请刷新后重新核对");
+      return { id: o.id, category };
+    }
     const c = await must(db, "customers", o.customer),
       rates = await commissionRates(db);
+    if (b.expected) {
+      const row = (await commissionRows(db, u)).find((r) => r.id === o.id);
+      if (!row) throw new ForbiddenException();
+      const preview = commissionAmounts(
+        o.total,
+        rates[category],
+        row.releaseBasisCents,
+        cents(row.paid),
+      );
+      if (
+        rates[category] !== b.expected.rate ||
+        preview.due !== b.expected.due ||
+        preview.payable !== b.expected.payable
+      )
+        reject("提成预览已更新，请刷新后重新核对");
+    }
     await db.put("orders", {
       ...o,
       commissionOwner: o.customerSnapshot?.owner || c.owner,

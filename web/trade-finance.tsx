@@ -84,8 +84,7 @@ export function Finance({
   const access = data.tradeAccess?.[0] || {},
     [query, setQuery] = useState(target?.id || ""),
     [status, setStatus] = useState(""),
-    [freightId, setFreight] = useState(""),
-    [allocationCount, count] = useState(1);
+    [freightId, setFreight] = useState("");
   const [tab, setTab] = useState(
     target?.kind || (access.finance ? "bills" : "freights"),
   );
@@ -247,55 +246,7 @@ export function Finance({
             </>
           )}
           {tab === "remittances" && (
-            <TradeForm
-              title={T("对外汇款", "Outgoing remittance")}
-              fields={[
-                { key: "company", label: T("收款公司", "Payee company") },
-                ...common,
-                ...Array.from({ length: allocationCount }, (_, i): Field[] => [
-                  {
-                    key: "bill" + i,
-                    label: T("分摊账单 ", "Bill to allocate ") + (i + 1),
-                    choices: options(
-                      bills.filter((b) => b.paid < b.amount),
-                      "invoice",
-                    ),
-                  },
-                  {
-                    key: "part" + i,
-                    label: T("分摊金额", "Allocation amount"),
-                    type: "number",
-                  },
-                ]).flat(),
-              ]}
-              save={(v) =>
-                run("remittance-create", {
-                  ...v,
-                  allocations: Array.from(
-                    { length: allocationCount },
-                    (_, i) => ({ id: v["bill" + i], amount: v["part" + i] }),
-                  ),
-                })
-              }
-            >
-              <button
-                type="button"
-                className="btn"
-                disabled={allocationCount >= 100}
-                onClick={() => count((n) => Math.min(100, n + 1))}
-              >
-                {T("添加分摊行 ", "Add allocation ")}
-              </button>
-              {allocationCount > 1 && (
-                <button
-                  className="btn"
-                  type="button"
-                  onClick={() => count((n) => n - 1)}
-                >
-                  {T("移除末行 ", "Remove last allocation ")}
-                </button>
-              )}
-            </TradeForm>
+            <Remittance bills={bills} common={common} run={run} />
           )}
           {tab === "freightPayments" && finance && (
             <TradeForm
@@ -386,6 +337,10 @@ export function Finance({
               {r.company || r.forwarder || r.reference} ·{" "}
               {r.invoice || r.workNo || r.date} · {r.currency} {r.amount}{" "}
               {state && T(state, paidLabels[state])}
+              {tab === "freights" &&
+                (r.approvedBy
+                  ? T(" · 已审批", " · Approved")
+                  : T(" · 待审批", " · Awaiting approval"))}
             </summary>
             <p>
               {r.id} ·{" "}
@@ -403,22 +358,233 @@ export function Finance({
                 .join(" / ")}
             </p>
             {tab === "freights" && !r.approvedBy && user.role === "owner" && (
-              <button
-                className="btn"
-                onClick={() =>
-                  run("freight-approve", { id: r.id })
-                    .then(() => setApprovalError(null))
-                    .catch(setApprovalError)
-                }
-              >
-                {T("确认海运费 ", "Approve freight ")}
-              </button>
+              <div className="trade-preview">
+                <p>
+                  {r.forwarder} · {r.workNo} ·{" "}
+                  <strong>
+                    {r.currency} {Number(r.amount).toFixed(2)}
+                  </strong>
+                </p>
+                <p>
+                  {T(
+                    "确认后航次与费用将锁定，随后可分次登记付款。",
+                    "Approval locks the voyage and charge and enables payment in instalments.",
+                  )}
+                </p>
+                <button
+                  className="btn"
+                  onClick={() =>
+                    run("freight-approve", {
+                      id: r.id,
+                      expected: {
+                        forwarder: r.forwarder,
+                        workNo: r.workNo,
+                        currency: r.currency,
+                        amount: r.amount,
+                        at: r.at,
+                      },
+                    })
+                      .then(() => setApprovalError(null))
+                      .catch(setApprovalError)
+                  }
+                >
+                  {T("确认并锁定海运费", "Approve and lock freight charge")}
+                </button>
+              </div>
             )}
             <Attachment kind={tab} row={r} run={run} />
           </details>
         );
       })}
     </section>
+  );
+}
+function Remittance({
+  bills,
+  common,
+  run,
+}: {
+  bills: Entry[];
+  common: Field[];
+  run: Execute;
+}) {
+  const T = useTradeLanguage();
+  const [rowCount, setRowCount] = useState(1);
+  const [scope, setScope] = useState({ company: "", currency: "" });
+  const unpaid = bills.filter((b) => b.paid < b.amount);
+  const companies = [...new Set<string>(unpaid.map((b) => b.company))].sort();
+  const eligible = unpaid.filter(
+    (b) => b.company === scope.company && b.currency === scope.currency,
+  );
+  const rows = Array.from({ length: rowCount }, (_, i) => i);
+  const balance = (b: Entry) =>
+    (Math.round(b.amount * 100) - Math.round(b.paid * 100)) / 100;
+  return (
+    <TradeForm
+      title={T("对外汇款", "Outgoing remittance")}
+      validate={(v) => {
+        const issue = (field: string, zh: string, en: string) =>
+          Object.assign(new Error(zh), { field, english: en });
+        const seen = new Set<string>();
+        let allocated = 0;
+        for (const i of rows) {
+          const id = v["bill" + i],
+            raw = v["part" + i];
+          if (id && seen.has(id))
+            return issue(
+              "bill" + i,
+              "此账单已在另一行分摊。",
+              "This bill is already allocated on another row.",
+            );
+          if (id) seen.add(id);
+          const bill = eligible.find((b) => b.id === id);
+          if (id && !bill)
+            return issue(
+              "bill" + i,
+              "请重新选择当前收款方和币种的待付账单。",
+              "Select an outstanding bill for the current payee and currency.",
+            );
+          if (!raw) continue;
+          const amount = Number(raw);
+          if (!(amount > 0) || Number(amount.toFixed(2)) !== amount)
+            return issue(
+              "part" + i,
+              "请输入正数，最多两位小数。",
+              "Enter a positive amount with up to two decimal places.",
+            );
+          if (bill && amount > balance(bill))
+            return issue(
+              "part" + i,
+              "分摊金额超过此账单的待付余额。",
+              "The allocation exceeds this bill’s outstanding balance.",
+            );
+          allocated += Math.round(amount * 100);
+          if (v.amount && allocated > Math.round(Number(v.amount) * 100))
+            return issue(
+              "part" + i,
+              "此行使分摊合计超过汇款金额。",
+              "This allocation takes the total over the remittance amount.",
+            );
+        }
+        return null;
+      }}
+      onEdit={(form, name) => {
+        if (name !== "company" && name !== "currency") return;
+        const values = new FormData(form);
+        setScope({
+          company: String(values.get("company") || ""),
+          currency: String(values.get("currency") || ""),
+        });
+        for (const i of rows) {
+          (form.elements.namedItem("bill" + i) as HTMLSelectElement).value = "";
+          (form.elements.namedItem("part" + i) as HTMLInputElement).value = "";
+        }
+      }}
+      fields={[
+        {
+          key: "company",
+          label: T("收款公司", "Payee company"),
+          choices: companies.map((c) => [c, c] as [string, string]),
+        },
+        ...common,
+        ...rows.flatMap((i): Field[] => [
+          {
+            key: "bill" + i,
+            label: T("分摊账单 ", "Bill to allocate ") + (i + 1),
+            choices: eligible.map((b) => [
+              b.id,
+              b.invoice +
+                " · " +
+                b.company +
+                " · " +
+                T("待付 ", "Outstanding ") +
+                b.currency +
+                " " +
+                balance(b).toFixed(2),
+            ]),
+          },
+          {
+            key: "part" + i,
+            label: T("分摊金额 ", "Allocation amount ") + (i + 1),
+            type: "number",
+          },
+        ]),
+      ]}
+      preview={(v) => {
+        const allocated = rows.reduce(
+          (n, i) => n + Math.round(Number(v["part" + i] || 0) * 100),
+          0,
+        );
+        return (
+          <div className="trade-preview" aria-live="polite">
+            {!unpaid.length ? (
+              <p>
+                {T(
+                  "当前没有可分摊的待付账单。",
+                  "There are no outstanding bills to allocate.",
+                )}
+              </p>
+            ) : !scope.company || !scope.currency ? (
+              <p>
+                {T(
+                  "先选择收款公司和汇款币种，再分摊账单。",
+                  "Select the payee and currency to find outstanding bills.",
+                )}
+              </p>
+            ) : (
+              !eligible.length && (
+                <p>
+                  {T(
+                    "该收款方没有此币种的待付账单。",
+                    "This payee has no outstanding bills in this currency.",
+                  )}
+                </p>
+              )
+            )}
+            {scope.currency && v.amount && (
+              <p>
+                {T("已分摊", "Allocated")} {scope.currency}{" "}
+                {(allocated / 100).toFixed(2)} · {T("未分配", "Unallocated")}{" "}
+                <strong>
+                  {scope.currency}{" "}
+                  {(
+                    (Math.round(Number(v.amount) * 100) - allocated) /
+                    100
+                  ).toFixed(2)}
+                </strong>
+              </p>
+            )}
+          </div>
+        );
+      }}
+      save={(v) =>
+        run("remittance-create", {
+          ...v,
+          allocations: rows.map((i) => ({
+            id: v["bill" + i],
+            amount: v["part" + i],
+          })),
+        })
+      }
+    >
+      <button
+        type="button"
+        className="btn"
+        disabled={rowCount >= 100}
+        onClick={() => setRowCount((n) => n + 1)}
+      >
+        {T("添加分摊行", "Add allocation")}
+      </button>
+      {rowCount > 1 && (
+        <button
+          type="button"
+          className="btn"
+          onClick={() => setRowCount((n) => n - 1)}
+        >
+          {T("移除末行", "Remove last allocation")}
+        </button>
+      )}
+    </TradeForm>
   );
 }
 export function Grants({

@@ -7,6 +7,7 @@ import { z } from "zod";
 import { PDFDocument } from "pdf-lib";
 import { Store, uid, type RecordData } from "./db";
 import { User, allow } from "./auth";
+import { TradeFieldError } from "./trade-errors";
 import { businessNow } from "./clock";
 export const label = z.string().trim().min(1).max(200);
 export const memo = z.string().trim().max(1000).default("");
@@ -193,6 +194,13 @@ export async function financeAction(
   if (action === "freight-approve") {
     allow(u, ["owner"]);
     const f = await must(db, "freights", b.id);
+    if (
+      b.expected &&
+      ["forwarder", "workNo", "amount", "currency", "at"].some(
+        (k) => b.expected[k] !== f[k],
+      )
+    )
+      reject("海运费用已更新，请刷新后重新核对");
     return f.approvedBy
       ? f
       : db.put("freights", { ...f, approvedBy: by, approvedAt: at });
@@ -218,21 +226,30 @@ export async function financeAction(
     if (prior.signature !== signature) reject("付款参考号已用于其他流水");
     return prior;
   }
-  const allocated = allocations.reduce((n, a) => n + cents(a.amount), 0);
-  if (
-    allocated > cents(common.amount) ||
-    new Set(allocations.map((a) => a.id)).size !== allocations.length
-  )
-    reject("分摊重复或超过汇款金额");
+  let runningCents = 0;
+  const selected = new Set<string>();
   let handler;
-  for (const a of allocations) {
+  for (const [index, a] of allocations.entries()) {
+    if (selected.has(a.id))
+      throw new TradeFieldError("分摊重复或超过汇款金额", "bill" + index);
+    selected.add(a.id);
+    runningCents += cents(a.amount);
+    if (runningCents > cents(common.amount))
+      throw new TradeFieldError("分摊重复或超过汇款金额", "part" + index);
     const parent = ocean ? "freights" : "bills",
       r = await must(db, parent, a.id);
     if (r.currency !== common.currency || (!ocean && r.company !== company))
-      reject("币种或收款方不一致");
+      throw new TradeFieldError(
+        "币种或收款方不一致",
+        ocean ? "currency" : "bill" + index,
+      );
     if (ocean && !r.approvedBy) reject("请先确认海运费");
     const paid = cents(r.paid) + cents(a.amount);
-    if (paid > cents(r.amount)) reject("付款超过未付余额");
+    if (paid > cents(r.amount))
+      throw new TradeFieldError(
+        "付款超过未付余额",
+        ocean ? "amount" : "part" + index,
+      );
     handler = r.handler;
     await db.put(parent, { ...r, paid: paid / 100 });
   }
@@ -245,6 +262,6 @@ export async function financeAction(
     by,
     at,
     signature,
-    unallocated: (cents(common.amount) - allocated) / 100,
+    unallocated: (cents(common.amount) - runningCents) / 100,
   });
 }

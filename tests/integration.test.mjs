@@ -1955,6 +1955,33 @@ test("supplier allocation, freight approval, private documents and concurrent ba
     { ...transfer, company: "Other fictional vendor" },
     400,
   );
+  const duplicate = await act(
+    "owner",
+    "remittance-create",
+    {
+      ...transfer,
+      allocations: [
+        { id: a.id, amount: 50 },
+        { id: a.id, amount: 20 },
+      ],
+    },
+    400,
+  );
+  assert.equal(duplicate.field, "bill1");
+  const excessive = await act(
+    "owner",
+    "remittance-create",
+    {
+      ...transfer,
+      amount: 200,
+      allocations: [
+        { id: a.id, amount: 10 },
+        { id: b.id, amount: 101 },
+      ],
+    },
+    400,
+  );
+  assert.equal(excessive.field, "part1");
   const first = await act("owner", "remittance-create", transfer);
   assert.equal(
     (await act("owner", "remittance-create", transfer)).id,
@@ -2027,7 +2054,18 @@ test("supplier allocation, freight approval, private documents and concurrent ba
       expected,
     );
   await pay("FIRST", 30, 400);
-  await act("owner", "freight-approve", { id: f.id });
+  assert.equal(
+    (
+      await act(
+        "owner",
+        "freight-approve",
+        { id: f.id, expected: { ...f, amount: 20 } },
+        400,
+      )
+    ).code,
+    "freight_changed",
+  );
+  await act("owner", "freight-approve", { id: f.id, expected: f });
   await pay("FIRST", 30);
   const race = await Promise.allSettled([pay("LAST-A", 60), pay("LAST-B", 60)]);
   assert.equal(race.filter((x) => x.status === "fulfilled").length, 1);
@@ -2084,6 +2122,36 @@ test("container costing through verified receipts, staged commission and sales w
     usdRate: 6,
   };
   await act("sales", "container-apply", payload, 403);
+  const tenCartons = {
+    ...payload,
+    usdRate: 7.1,
+    line: {
+      ...payload.line,
+      quantity: "10",
+      packing: "10",
+      supplierPrice: "25.50",
+    },
+  };
+  await act(
+    "owner",
+    "container-apply",
+    { ...tenCartons, line: { ...tenCartons.line, quantity: "100" } },
+    400,
+  );
+  const converted = await act("owner", "container-apply", tenCartons);
+  assert.equal(converted.items[0].price, 18.11);
+  assert.equal(converted.total, 1811);
+  assert.equal(
+    (
+      await act(
+        "owner",
+        "container-apply",
+        { ...payload, expected: { price: 1 } },
+        400,
+      )
+    ).code,
+    "quote_changed",
+  );
   const priced = await act("owner", "container-apply", payload);
   assert.equal(priced.total, 4800);
   assert.equal(
@@ -2139,7 +2207,26 @@ test("container costing through verified receipts, staged commission and sales w
       (r) => r.id === o.id,
     ),
   );
-  await act("owner", "commission-classify", { id: o.id, category: "custom" });
+  assert.equal(
+    (
+      await act(
+        "owner",
+        "commission-classify",
+        {
+          id: o.id,
+          category: "custom",
+          expected: { rate: 6, due: 288, payable: 0 },
+        },
+        400,
+      )
+    ).code,
+    "commission_changed",
+  );
+  await act("owner", "commission-classify", {
+    id: o.id,
+    category: "custom",
+    expected: { rate: 5, due: 240, payable: 0 },
+  });
   const summary = async () =>
     (await request("owner", "data/commissionSummary")).find(
       (r) => r.id === o.id,

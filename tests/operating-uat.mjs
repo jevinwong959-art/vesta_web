@@ -353,6 +353,21 @@ test(
       await button(owner, "清除筛选").press("Enter");
       assert(await financeSearch.evaluate((e) => e === document.activeElement));
       await owner.getByText(/Fictional UAT Vendor.*FIXTURE-INV-580/).waitFor();
+      await button(owner, "汇款分摊").click();
+      await owner.getByText("新增汇款分摊", { exact: true }).click();
+      const remit = owner
+        .locator("form.trade-form")
+        .filter({ has: owner.getByRole("heading", { name: "对外汇款" }) });
+      await remit.getByLabel("收款公司").selectOption("Fictional UAT Vendor");
+      await remit.getByLabel("币种").selectOption("CNY");
+      await remit.getByText("该收款方没有此币种的待付账单。").waitFor();
+      await remit.getByLabel("币种").selectOption("USD");
+      await remit.getByLabel("分摊账单 1").selectOption({ index: 1 });
+      await remit.getByLabel("金额", { exact: true }).fill("100");
+      await remit.getByLabel("分摊金额 1").fill("81");
+      await remit.getByText("分摊金额超过此账单的待付余额。").waitFor();
+      await remit.getByLabel("分摊金额 1").fill("60");
+      await remit.getByText("USD 40.00", { exact: true }).waitFor();
       await nav(owner, "数据中心");
       await owner.getByLabel("全局搜索").fill("FIXTURE-INV-580");
       await button(owner, "搜索").click();
@@ -433,6 +448,23 @@ test(
       await nav(sales, "询价申请");
       await button(sales, "创建报价").first().click();
       await save(sales);
+      await refresh(owner);
+      await nav(owner, "报价与审批");
+      await owner.getByText("整柜核价与内部 Excel", { exact: true }).click();
+      const costPanel = owner
+        .locator("details.trade-panel")
+        .filter({ hasText: "整柜核价与内部 Excel" });
+      await costPanel.getByLabel("报价与商品").selectOption({ index: 1 });
+      const cartons = costPanel.getByLabel("箱数", { exact: true });
+      const packing = costPanel.getByLabel("每箱件数", { exact: true });
+      const units = Number(await cartons.inputValue());
+      await packing.fill(String(units));
+      assert.equal(await cartons.inputValue(), "1");
+      await cartons.fill("2");
+      await costPanel.getByText(/请调整箱数或每箱件数/).waitFor();
+      assert(await button(costPanel, "采用本行价格").isDisabled());
+      await packing.fill(String(units + 1));
+      assert.equal(await cartons.inputValue(), "");
       await nav(sales, "报价与审批");
       await button(sales, "查看详情").click();
       await button(sales, "提交审批").click();

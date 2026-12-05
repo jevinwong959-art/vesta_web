@@ -11,6 +11,9 @@ import { User, allow } from "./auth";
 import { businessDay, businessNow } from "./clock";
 import {
   calculateQuoteLine,
+  quotedUnitsPerCarton,
+  convertedLinePrice,
+  pricedQuotationTotal,
   blankQuoteLine,
   quoteDefaults,
   type QuoteSettings,
@@ -654,29 +657,36 @@ export async function action(
         const price = calculateQuoteLine(line, settings, margin);
         if (!price)
           throw new BadRequestException("请核对箱规、箱数、费用及利润");
-        const isBox = /^(箱|盒|box|cartons?|boxes|ctn)$/i.test(item.unit);
-        const packing = isBox ? 1 : Number(line.packing);
+        const packing = quotedUnitsPerCarton(item.unit, Number(line.packing));
         if (!packing || Number(line.quantity) * packing !== item.qty)
           fail("箱数乘计价单位数须等于本行数量");
         const usdRate =
           q.currency === "USD"
             ? 1
             : z.number().positive().finite().parse(b.usdRate);
-        const unitPrice = money(
-          new Decimal(price.customerUnit).times(usdRate).div(packing),
+        const { unitPrice } = convertedLinePrice(
+          price.customerUnit,
+          usdRate,
+          packing,
+          item.qty,
         );
+        if (
+          b.expected &&
+          (b.expected.price !== item.price ||
+            b.expected.qty !== item.qty ||
+            b.expected.currency !== q.currency ||
+            b.expected.unit !== item.unit)
+        )
+          fail("报价行已更新，请刷新后重新核对");
         amount.parse(unitPrice);
         const items = q.items.map((i: any) =>
           i.product === item.product ? { ...i, price: unitPrice } : i,
         );
-        const total = money(
-          items.reduce(
-            (sum: Decimal, i: any) =>
-              sum.plus(new Decimal(i.price).times(i.qty)),
-            new Decimal(q.freight || 0)
-              .plus(q.fees || 0)
-              .minus(q.discount || 0),
-          ),
+        const total = pricedQuotationTotal(
+          items,
+          q.freight || 0,
+          q.fees || 0,
+          q.discount || 0,
         );
         if (total <= 0 || total > 1e10) fail("核价后的报价金额无效");
         out = await db.put("quotes", {

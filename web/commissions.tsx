@@ -1,5 +1,6 @@
 import { useTradeLanguage } from "./trade-language";
 import React, { useState } from "react";
+import { commissionAmounts } from "../server/commission-calculation";
 import { TradeForm, type Entry, type Execute } from "./trade-forms";
 export function Commissions({
   data,
@@ -22,6 +23,18 @@ export function Commissions({
     index = Math.min(page, pages - 1);
   const name = (id: string) =>
     data.tradeStaff?.find((s) => s.id === id)?.name || id;
+  const classification = (row: Entry, category: string) => {
+    const rate = rates[category];
+    return {
+      rate,
+      ...commissionAmounts(
+        row.orderTotal,
+        rate,
+        row.releaseBasisCents,
+        Math.round(row.paid * 100),
+      ),
+    };
+  };
   return (
     <section className="card trade-panel">
       <h3>{T("按销售导出工作簿", "Export workbook by salesperson")}</h3>
@@ -129,6 +142,32 @@ export function Commissions({
               {finance && !r.category && (
                 <TradeForm
                   title={T("确定订单提成", "Set order commission")}
+                  submit={T("确认并锁定费率", "Confirm and lock rate")}
+                  preview={(v) => {
+                    if (!v.category) return null;
+                    const amounts = classification(r, v.category);
+                    return (
+                      <div className="trade-preview" aria-live="polite">
+                        <p>
+                          {T("锁定费率", "Rate to lock")}{" "}
+                          <strong>{amounts.rate}%</strong> ·{" "}
+                          {T("总提成", "Total commission")} {r.currency}{" "}
+                          {amounts.due.toFixed(2)}
+                        </p>
+                        <p>
+                          {T("当前可发", "Currently payable")}{" "}
+                          <strong>
+                            {r.currency} {amounts.payable.toFixed(2)}
+                          </strong>{" "}
+                          ·{" "}
+                          {T(
+                            "确认后类别与费率将锁定。",
+                            "Confirmation locks the category and rate.",
+                          )}
+                        </p>
+                      </div>
+                    );
+                  }}
                   fields={[
                     {
                       key: "category",
@@ -139,7 +178,13 @@ export function Commissions({
                       ],
                     },
                   ]}
-                  save={(v) => run("commission-classify", { ...v, id: r.id })}
+                  save={(v) =>
+                    run("commission-classify", {
+                      ...v,
+                      id: r.id,
+                      expected: classification(r, v.category),
+                    })
+                  }
                 />
               )}
               {finance && r.payable > 0 && (

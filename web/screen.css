@@ -3533,6 +3533,16 @@
 .trade-form-actions [role="status"] {
   color: var(--status-success-ink);
 }
+.trade-preview {
+  border-block: 1px solid var(--line);
+  padding-block: 0.55rem;
+  margin-block: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.trade-preview p {
+  margin-block: 0.2rem;
+}
 .trade-views {
   padding-block-end: 0.75rem;
   border-block-end: 1px solid var(--line);

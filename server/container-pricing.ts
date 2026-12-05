@@ -1,3 +1,38 @@
+import Decimal from "decimal.js";
+
+export function quotedUnitsPerCarton(unit: string, packing: number) {
+  return /^(箱|盒|box|cartons?|boxes|ctn)$/i.test(unit) ? 1 : packing;
+}
+
+export function convertedLinePrice(
+  cartonUsd: number,
+  rate: number,
+  units: number,
+  quantity: number,
+) {
+  const unitPrice = new Decimal(cartonUsd)
+    .times(rate)
+    .div(units)
+    .toDecimalPlaces(2);
+  return {
+    unitPrice: unitPrice.toNumber(),
+    lineTotal: unitPrice.times(quantity).toDecimalPlaces(2).toNumber(),
+  };
+}
+
+export function pricedQuotationTotal(
+  items: { price: number; qty: number }[],
+  freight = 0,
+  fees = 0,
+  discount = 0,
+) {
+  const subtotal = items.reduce(
+    (sum, item) => sum.plus(new Decimal(item.price).times(item.qty)),
+    new Decimal(freight).plus(fees).minus(discount),
+  );
+  return subtotal.toDecimalPlaces(2).toNumber();
+}
+
 export const quoteDefaults = {
   capacity: 67,
   port: 800,

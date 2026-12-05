@@ -1,8 +1,32 @@
+import { BadRequestException } from "@nestjs/common";
+
+export class TradeFieldError extends BadRequestException {
+  constructor(
+    message: string,
+    readonly field: string,
+  ) {
+    super(message);
+  }
+}
+
 // Preserve the existing message for older clients while exposing a stable key and field.
 const messages: Record<
   string,
   { code: string; field?: string; english: string }
 > = {
+  "报价行已更新，请刷新后重新核对": {
+    code: "quote_changed",
+    english: "This quote line changed. Refresh and review the price again.",
+  },
+  "提成预览已更新，请刷新后重新核对": {
+    code: "commission_changed",
+    english:
+      "The rate or payable commission changed. Refresh and review before locking.",
+  },
+  "海运费用已更新，请刷新后重新核对": {
+    code: "freight_changed",
+    english: "The freight charge changed. Refresh and review before approval.",
+  },
   到期日早于开票日: {
     code: "invoice_due",
     field: "due",

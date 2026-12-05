@@ -1,5 +1,5 @@
 import "reflect-metadata";
-import { tradeErrorDetails } from "./trade-errors";
+import { tradeErrorDetails, TradeFieldError } from "./trade-errors";
 import "dotenv/config";
 import { NestFactory } from "@nestjs/core";
 import {
@@ -80,6 +80,7 @@ class Errors implements ExceptionFilter {
         ...(e instanceof ZodError
           ? { code: "invalid_field", field: e.issues[0]?.path[0] }
           : tradeErrorDetails(message)),
+        ...(e instanceof TradeFieldError ? { field: e.field } : {}),
       });
   }
 }
