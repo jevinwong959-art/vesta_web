@@ -103,6 +103,38 @@ class Errors implements ExceptionFilter {
   }
 }
 const attempts = new Map<string, { n: number; at: number }>();
+const newUsername = z
+  .string()
+  .trim()
+  .regex(/^[a-z][a-z0-9_-]{2,39}$/);
+const passwordFields = {
+  newPassword: z.string().min(10).max(128),
+  confirmPassword: z.string().max(128).optional(),
+};
+function verifyConfirmation(values: {
+  newPassword: string;
+  confirmPassword?: string;
+}) {
+  if (!values.confirmPassword)
+    throw new BadRequestException(
+      "请再次输入新密码；若未显示确认框，请刷新页面",
+    );
+  if (values.newPassword !== values.confirmPassword)
+    throw new BadRequestException("两次输入的新密码不一致");
+}
+async function requireAvailableUsername(client: PoolClient, username: string) {
+  const existing = await client.query(
+    `SELECT 1 FROM users WHERE username=$1
+     UNION ALL
+     SELECT 1 FROM records WHERE kind='registrations' AND data->>'username'=$1
+       AND data->>'used' IS DISTINCT FROM 'true' AND data->'expires' > to_jsonb($2::bigint)
+       AND jsonb_typeof(data->'expires')='number'
+     LIMIT 1`,
+    [username, Date.now()],
+  );
+  if (existing.rowCount)
+    throw new BadRequestException("该账号名不可用，请更换");
+}
 function countPasswordAttempt(key: string) {
   const previous = attempts.get(key);
   const now = Date.now();
@@ -168,10 +200,7 @@ class Api {
     });
     const v = z
       .object({
-        username: z
-          .string()
-          .trim()
-          .regex(/^[a-z][a-z0-9_-]{2,39}$/),
+        username: newUsername,
         password: z.string().min(10).max(128),
         name: z.string().trim().min(1).max(80),
         company: z.string().trim().min(1).max(120),
@@ -187,23 +216,8 @@ class Api {
       .strict()
       .parse(body);
     return transaction(async (db) => {
-      if (
-        (
-          await db.client.query("SELECT id FROM users WHERE username=$1", [
-            v.username,
-          ])
-        ).rowCount
-      )
-        throw new BadRequestException(
-          "账号已存在，请更换账号或找回密码 / Username taken. Choose another username or recover your password",
-        );
+      await requireAvailableUsername(db.client, v.username);
       const now = Date.now();
-      if (
-        (await db.all("registrations")).some(
-          (r) => r.username === v.username && !r.used && r.expires > now,
-        )
-      )
-        throw new BadRequestException("账号待验证 / Verification pending");
       const invitation = v.invite
         ? await db.get("invites", digest(v.invite))
         : undefined;
@@ -280,14 +294,6 @@ class Api {
         throw new BadRequestException(
           "链接已过期或已使用 / Invalid or expired link",
         );
-      if (
-        (
-          await db.client.query("SELECT 1 FROM users WHERE username=$1", [
-            r.username,
-          ])
-        ).rowCount
-      )
-        throw new BadRequestException("账号已存在 / Username taken");
       const invitation = r.invitation
         ? await db.get("invites", r.invitation)
         : undefined;
@@ -329,10 +335,12 @@ class Api {
           tags: duplicate ? ["重名待核对"] : [],
         });
       } else await db.put("invites", { ...invitation, used: true });
-      await db.client.query(
-        "INSERT INTO users(id,username,name,role,customer,email,password) VALUES($1,$2,$3,'customer',$4,$5,$6)",
+      const created = await db.client.query(
+        "INSERT INTO users(id,username,name,role,customer,email,password) VALUES($1,$2,$3,'customer',$4,$5,$6) ON CONFLICT (username) DO NOTHING",
         [id, r.username, r.name, customer, r.email, r.password],
       );
+      if (!created.rowCount)
+        throw new BadRequestException("该账号名不可用，请更换");
       await db.put("registrations", { ...r, password: undefined, used: true });
       await db.audit(id, "verified-registration", customer);
       return {
@@ -566,7 +574,7 @@ class Api {
     allow(u, ["owner"]);
     const v = z
       .object({
-        username: z.string().regex(/^[a-z][a-z0-9_-]{2,39}$/),
+        username: newUsername,
         name: z.string().min(1).max(80),
         role: z.enum(["owner", "manager", "sales", "customer"]),
         customer: z.string().optional(),
@@ -587,17 +595,10 @@ class Api {
         (!v.customer || !(await db.get("customers", v.customer)))
       )
         throw new BadRequestException("请选择已存在的客户公司");
-      if (
-        (
-          await db.client.query("SELECT id FROM users WHERE username=$1", [
-            v.username,
-          ])
-        ).rowCount
-      )
-        throw new BadRequestException("账号已存在");
+      await requireAvailableUsername(db.client, v.username);
       const id = uid("U");
-      await db.client.query(
-        "INSERT INTO users(id,username,name,role,customer,password,team,email) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+      const created = await db.client.query(
+        "INSERT INTO users(id,username,name,role,customer,password,team,email) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (username) DO NOTHING",
         [
           id,
           v.username,
@@ -609,6 +610,8 @@ class Api {
           v.email,
         ],
       );
+      if (!created.rowCount)
+        throw new BadRequestException("该账号名不可用，请更换");
       await enqueueMail(
         db,
         v.username,
@@ -717,12 +720,14 @@ class Api {
   ) {
     return transaction(async (db) => {
       const user = await this.writeUser(req, db.client);
-      const { currentPassword, newPassword } = z
+      const values = z
         .object({
           currentPassword: z.string().min(1).max(200),
-          newPassword: z.string().min(10).max(128),
+          ...passwordFields,
         })
         .parse(b);
+      verifyConfirmation(values);
+      const { currentPassword, newPassword } = values;
       const key = "change-password:" + user.id;
       countPasswordAttempt(key);
       const { rows } = await db.client.query(
@@ -809,6 +814,27 @@ class Api {
         );
       await replacePassword(db, r.user, v.password);
       await db.audit(r.user, "password-reset", r.user);
+      return { ok: true };
+    });
+  }
+  @Post("users/:id/reset-password") async resetMemberPassword(
+    @Param("id") id: string,
+    @Body() b: unknown,
+    @Req() req: Request,
+  ) {
+    return transaction(async (db) => {
+      const actor = await this.writeUser(req, db.client);
+      allow(actor, ["owner"]);
+      if (actor.id === id)
+        throw new BadRequestException("请从个人账号菜单修改自己的密码");
+      const values = z.object(passwordFields).parse(b);
+      verifyConfirmation(values);
+      const member = await db.client.query("SELECT id FROM users WHERE id=$1", [
+        id,
+      ]);
+      if (!member.rowCount) throw new BadRequestException("账号不存在");
+      await replacePassword(db, id, values.newPassword);
+      await db.audit(actor.id, "admin-password-reset", id);
       return { ok: true };
     });
   }

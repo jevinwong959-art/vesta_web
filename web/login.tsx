@@ -117,7 +117,8 @@ export function Login({
                       body: JSON.stringify({ token: verify }),
                     });
                     const data = await r.json();
-                    if (!r.ok) throw Error(data.message);
+                    if (!r.ok)
+                      throw Error((en && data.english) || data.message);
                     setVerify(null);
                     history.replaceState(null, "", location.pathname);
                     setMessage(data.message);
@@ -206,7 +207,8 @@ export function Login({
                     const data = await r.json();
                     if (!r.ok)
                       throw new Error(
-                        data.message ||
+                        (en && data.english) ||
+                          data.message ||
                           T(
                             "提交失败，请重试。",
                             "Submission failed. Try again.",

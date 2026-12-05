@@ -4081,6 +4081,9 @@
   padding: 0.75rem;
   background: var(--surface-soft);
 }
+.form-grid .field-error {
+  color: var(--status-error-ink);
+}
 @media (max-width: 760px) {
   .commission-columns {
     display: none;
@@ -4095,6 +4098,10 @@
   }
   .member-line .ledger-actions {
     justify-content: start;
+  }
+  .member-line .member-scope,
+  .member-line .ledger-actions {
+    grid-column: 1 / -1;
   }
   .commission-tools {
     grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);

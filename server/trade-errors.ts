@@ -14,6 +14,30 @@ const messages: Record<
   string,
   { code: string; field?: string; english: string }
 > = {
+  "该账号名不可用，请更换": {
+    code: "username_unavailable",
+    field: "username",
+    english: "This username is unavailable. Choose another one.",
+  },
+  "请再次输入新密码；若未显示确认框，请刷新页面": {
+    code: "password_confirmation_required",
+    field: "confirmPassword",
+    english:
+      "Confirm your new password. Refresh this page if the confirmation field is missing.",
+  },
+  两次输入的新密码不一致: {
+    code: "password_mismatch",
+    field: "confirmPassword",
+    english: "The new passwords do not match.",
+  },
+  请从个人账号菜单修改自己的密码: {
+    code: "self_reset_denied",
+    english: "Change your own password from your account menu.",
+  },
+  账号不存在: {
+    code: "account_not_found",
+    english: "This account no longer exists.",
+  },
   当前密码不正确: {
     code: "invalid_current_password",
     field: "currentPassword",

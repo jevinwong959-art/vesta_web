@@ -4,15 +4,21 @@ import { PasswordInput } from "./password-input";
 import { errorText, type TradeError } from "./trade-language";
 import "./change-password.css";
 
-type PasswordChange = { currentPassword: string; newPassword: string };
+type PasswordChange = {
+  currentPassword?: string;
+  newPassword: string;
+  confirmPassword: string;
+};
 
 export function ChangePasswordDialog({
+  mode = "self",
   username,
   en,
   change,
   onClose,
   onSuccess,
 }: {
+  mode?: "self" | "admin";
   username: string;
   en: boolean;
   change: (values: PasswordChange) => Promise<unknown>;
@@ -24,14 +30,19 @@ export function ChangePasswordDialog({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<TradeError | null>(null);
   const feedbackId = "change-password-error";
+  const adminReset = mode === "admin";
+  const title = adminReset
+    ? T("重置密码", "Reset password")
+    : T("修改密码", "Change password");
 
   useEffect(() => {
-    const frame = requestAnimationFrame(() => {
-      const field = formRef.current?.elements.namedItem("currentPassword");
-      if (field instanceof HTMLInputElement) field.focus();
-    });
-    return () => cancelAnimationFrame(frame);
-  }, []);
+    const form = formRef.current;
+    if (form?.closest("[role=dialog]") !== document.activeElement) return;
+    const field = form.elements.namedItem(
+      adminReset ? "newPassword" : "currentPassword",
+    );
+    if (field instanceof HTMLInputElement) field.focus();
+  }, [adminReset]);
   useEffect(() => {
     const field =
       error?.field && formRef.current?.elements.namedItem(error.field);
@@ -40,7 +51,7 @@ export function ChangePasswordDialog({
 
   return (
     <Dialog
-      title={T("修改密码", "Change password")}
+      title={title}
       wide={false}
       onClose={() => {
         if (!busy) onClose();
@@ -55,7 +66,9 @@ export function ChangePasswordDialog({
         >
           {busy
             ? T("正在保存…", "Saving…")
-            : T("保存新密码", "Save new password")}
+            : adminReset
+              ? title
+              : T("保存新密码", "Save new password")}
         </button>
       }
     >
@@ -67,12 +80,26 @@ export function ChangePasswordDialog({
           event.preventDefault();
           if (busy) return;
           const values = new FormData(event.currentTarget);
+          const newPassword = String(values.get("newPassword"));
+          const confirmPassword = String(values.get("confirmPassword"));
+          if (newPassword !== confirmPassword) {
+            setError(
+              Object.assign(new Error("两次输入的新密码不一致。"), {
+                field: "confirmPassword",
+                english: "The new passwords do not match.",
+              }),
+            );
+            return;
+          }
           setBusy(true);
           setError(null);
           try {
             await change({
-              currentPassword: String(values.get("currentPassword")),
-              newPassword: String(values.get("newPassword")),
+              ...(!adminReset && {
+                currentPassword: String(values.get("currentPassword")),
+              }),
+              newPassword,
+              confirmPassword,
             });
             onSuccess();
           } catch (cause) {
@@ -82,33 +109,43 @@ export function ChangePasswordDialog({
           }
         }}
       >
-        <input
-          type="text"
-          name="username"
-          autoComplete="username"
-          value={username}
-          readOnly
-          hidden
-        />
-        <div className="password-dialog-field">
-          <label htmlFor="account-current-password">
-            {T("当前密码", "Current password")}
-          </label>
-          <PasswordInput
-            en={en}
-            id="account-current-password"
-            name="currentPassword"
-            visibilityLabel={T("当前密码", "current password")}
-            autoComplete="current-password"
-            required
-            maxLength={200}
-            disabled={busy}
-            aria-invalid={error?.field === "currentPassword" || undefined}
-            aria-describedby={
-              error?.field === "currentPassword" ? feedbackId : undefined
-            }
+        <div className="password-account">
+          <span>
+            {adminReset
+              ? T("重置账号", "Account to reset")
+              : T("当前账号", "Current account")}
+          </span>
+          <strong>{username}</strong>
+          <input
+            type="text"
+            name="username"
+            autoComplete="username"
+            value={username}
+            readOnly
+            hidden
           />
         </div>
+        {!adminReset && (
+          <div className="password-dialog-field">
+            <label htmlFor="account-current-password">
+              {T("当前密码", "Current password")}
+            </label>
+            <PasswordInput
+              en={en}
+              id="account-current-password"
+              name="currentPassword"
+              visibilityLabel={T("当前密码", "current password")}
+              autoComplete="current-password"
+              required
+              maxLength={200}
+              disabled={busy}
+              aria-invalid={error?.field === "currentPassword" || undefined}
+              aria-describedby={
+                error?.field === "currentPassword" ? feedbackId : undefined
+              }
+            />
+          </div>
+        )}
         <div className="password-dialog-field">
           <label htmlFor="account-new-password">
             {T("新密码", "New password")}
@@ -134,6 +171,33 @@ export function ChangePasswordDialog({
             {T("使用 10–128 个字符。", "Use 10–128 characters.")}
           </small>
         </div>
+        <div className="password-dialog-field">
+          <label htmlFor="account-confirm-password">
+            {T("确认新密码", "Confirm new password")}
+          </label>
+          <PasswordInput
+            en={en}
+            id="account-confirm-password"
+            name="confirmPassword"
+            visibilityLabel={T("确认新密码", "password confirmation")}
+            autoComplete="new-password"
+            required
+            maxLength={128}
+            disabled={busy}
+            aria-invalid={error?.field === "confirmPassword" || undefined}
+            aria-describedby={
+              error?.field === "confirmPassword" ? feedbackId : undefined
+            }
+          />
+        </div>
+        {adminReset && (
+          <p className="password-reset-note">
+            {T(
+              "重置后，此账号需要用新密码重新登录。",
+              "After the reset, this person must sign in again with the new password.",
+            )}
+          </p>
+        )}
         {error && (
           <p className="alert error" id={feedbackId} role="alert">
             {errorText(error, T)}

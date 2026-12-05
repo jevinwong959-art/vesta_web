@@ -461,9 +461,9 @@ test(
         );
       };
       const nav = navigate;
-      const login = async (p, user) => {
+      const login = async (p, user, credential = password) => {
         await p.locator('input[autocomplete="username"]').fill(user);
-        await p.locator("input[type=password]").fill(password);
+        await p.locator("input[type=password]").fill(credential);
         await p.locator(".login-submit").click();
         await p.locator(".workspace").waitFor();
       };
@@ -840,8 +840,54 @@ test(
         ])
           await owner.getByLabel(new RegExp(field)).fill(v);
         await owner.getByLabel(/^角色/).selectOption(role);
+        if (username === "supervisor") {
+          const accountName = owner.getByLabel(/^登录账号/);
+          await accountName.fill("seller");
+          await owner
+            .getByRole("button", { name: "确认保存 / Save", exact: true })
+            .click();
+          await owner
+            .getByRole("alert")
+            .filter({ hasText: "账号名不可用" })
+            .waitFor();
+          assert.equal(await accountName.getAttribute("aria-invalid"), "true");
+          await accountName.fill(username);
+        }
         await save(owner);
       }
+      const sellerCredential = password + "-reset";
+      const sellerRecord = owner
+        .locator(".access-member")
+        .filter({ hasText: "seller" });
+      const previousSeller = await page();
+      await login(previousSeller, "seller");
+      await button(sellerRecord, "重置密码").click();
+      const adminReset = owner.getByRole("dialog", { name: "重置密码" });
+      assert.equal(
+        await adminReset.getByLabel("当前密码", { exact: true }).count(),
+        0,
+      );
+      await adminReset
+        .getByLabel("新密码", { exact: true })
+        .fill(sellerCredential);
+      const confirmation = adminReset.getByLabel("确认新密码", { exact: true });
+      await confirmation.fill(sellerCredential + "x");
+      await button(adminReset, "重置密码").click();
+      await adminReset.getByRole("alert").waitFor();
+      assert.equal(await confirmation.getAttribute("aria-invalid"), "true");
+      assert.equal(
+        (await previousSeller.request.get(origin + "/api/v1/me")).status(),
+        200,
+      );
+      await confirmation.fill(sellerCredential);
+      await button(adminReset, "重置密码").click();
+      await adminReset.waitFor({ state: "hidden" });
+      await owner.getByText("已重置 seller 的密码", { exact: true }).waitFor();
+      assert.equal(
+        (await previousSeller.request.get(origin + "/api/v1/me")).status(),
+        401,
+      );
+      await previousSeller.context().close();
       const employee = owner
         .locator(".access-member")
         .filter({ hasText: "supervisor" });
@@ -928,7 +974,7 @@ test(
       await button(buyer, "中文").click();
       const sales = await page(),
         mgr = await page();
-      await login(sales, "seller");
+      await login(sales, "seller", sellerCredential);
       await login(mgr, "supervisor");
       assert.equal(
         await button(buyer.locator(".top-actions"), "客户门户").count(),
@@ -1533,6 +1579,7 @@ test(
       await resetPage.locator(".login-submit").click();
       await resetPage.locator(".workspace").waitFor();
       await resetPage.setViewportSize({ width: 390, height: 844 });
+      await button(resetPage, "账号菜单").click();
       await button(resetPage, "修改密码").click();
       const changeDialog = resetPage.getByRole("dialog", { name: "修改密码" });
       const currentInput = changeDialog.getByLabel("当前密码", { exact: true });
@@ -1540,6 +1587,12 @@ test(
       const savePassword = button(changeDialog, "保存新密码");
       await currentInput.fill(password);
       await newInput.fill(password + "3");
+      const confirmNew = changeDialog.getByLabel("确认新密码", { exact: true });
+      await confirmNew.fill(password + "4");
+      await savePassword.click();
+      await changeDialog.getByRole("alert").waitFor();
+      assert.equal(await confirmNew.getAttribute("aria-invalid"), "true");
+      await confirmNew.fill(password + "3");
       await savePassword.click();
       await changeDialog.getByRole("alert").waitFor();
       assert.match(

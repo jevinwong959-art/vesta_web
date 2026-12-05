@@ -1,4 +1,5 @@
 import React, { useState } from "react";
+import { ChangePasswordDialog } from "./change-password";
 import { TradeForm, type Entry, type Execute } from "./trade-forms";
 import { useTradeLanguage } from "./trade-language";
 
@@ -6,17 +7,25 @@ export function Grants({
   data,
   run,
   currentUser,
+  en,
   editTeam,
   toggleActive,
+  resetPassword,
 }: {
   data: Record<string, Entry[]>;
   run: Execute;
   currentUser: string;
+  en: boolean;
   editTeam: (member: Entry) => void;
   toggleActive: (member: Entry) => void;
+  resetPassword: (
+    member: Entry,
+    values: { newPassword: string; confirmPassword: string },
+  ) => Promise<void>;
 }) {
   const T = useTradeLanguage();
   const [editing, setEditing] = useState("");
+  const [resetTarget, setResetTarget] = useState<Entry | null>(null);
   const [scopeFilter, setScopeFilter] = useState("");
   const [query, setQuery] = useState("");
   const grants = new Map((data.tradeGrants || []).map((g) => [g.id, g]));
@@ -115,7 +124,7 @@ export function Grants({
                   "—"
                 )}
               </div>
-              <div>
+              <div className="member-scope">
                 <small>{T("有效权限", "Effective access")}</small>
                 {scope}
               </div>
@@ -134,11 +143,24 @@ export function Grants({
                   </button>
                 )}
                 {member.id !== currentUser && (
-                  <button className="btn" onClick={() => toggleActive(member)}>
-                    {member.active
-                      ? T("停用并撤销登录", "Disable and revoke sessions")
-                      : T("启用", "Enable")}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className="btn"
+                      aria-haspopup="dialog"
+                      onClick={() => setResetTarget(member)}
+                    >
+                      {T("重置密码", "Reset password")}
+                    </button>
+                    <button
+                      className="btn"
+                      onClick={() => toggleActive(member)}
+                    >
+                      {member.active
+                        ? T("停用并撤销登录", "Disable and revoke sessions")
+                        : T("启用", "Enable")}
+                    </button>
+                  </>
                 )}
               </div>
             </div>
@@ -192,6 +214,18 @@ export function Grants({
           </article>
         );
       })}
+      {resetTarget && (
+        <ChangePasswordDialog
+          mode="admin"
+          username={resetTarget.username}
+          en={en}
+          change={({ newPassword, confirmPassword }) =>
+            resetPassword(resetTarget, { newPassword, confirmPassword })
+          }
+          onClose={() => setResetTarget(null)}
+          onSuccess={() => setResetTarget(null)}
+        />
+      )}
     </section>
   );
 }

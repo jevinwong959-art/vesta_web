@@ -7,6 +7,7 @@ import { workItems } from "./work-items";
 import FormModal from "./form-loader";
 import { Login } from "./login";
 import { ChangePasswordDialog } from "./change-password";
+import { AccountMenu } from "./account-menu";
 import type { Form, Field } from "./form-types";
 import {
   TodayRate,
@@ -32,8 +33,6 @@ import {
   Plus,
   Search,
   RefreshCw,
-  LogOut,
-  KeyRound,
   ChevronRight,
   Globe,
   X,
@@ -2026,48 +2025,32 @@ function Session({ end }: { end: () => void }) {
               </small>
             </div>
           )}
-          <div className="profile">
-            <span className="avatar">{user.name.slice(0, 1)}</span>
-            <div className="profile-account">
-              <strong>{user.name}</strong>
-              <small>
-                {en
-                  ? {
-                      owner: "Management",
-                      manager: "Manager",
-                      sales: "Sales",
-                      customer: "Customer portal",
-                    }[user.role]
-                  : roles[user.role]}
-              </small>
-              <button
-                type="button"
-                className="profile-password"
-                aria-haspopup="dialog"
-                onClick={() => {
-                  setMobile(false);
-                  setChangingPassword(true);
-                }}
-              >
-                <KeyRound size={14} aria-hidden="true" />
-                {T("修改密码", "Change password")}
-              </button>
-            </div>
-            <button
-              aria-label={T("退出登录", "Sign out")}
-              className="icon-btn"
-              onClick={() => {
-                void api("logout", {})
-                  .then(() => {
-                    end();
-                    setData({});
-                  })
-                  .catch((e) => setError(e.message));
-              }}
-            >
-              <LogOut size={17} />
-            </button>
-          </div>
+          <AccountMenu
+            name={user.name}
+            role={
+              en
+                ? ({
+                    owner: "Management",
+                    manager: "Manager",
+                    sales: "Sales",
+                    customer: "Customer portal",
+                  }[user.role] ?? user.role)
+                : roles[user.role]
+            }
+            en={en}
+            onChangePassword={() => {
+              setMobile(false);
+              setChangingPassword(true);
+            }}
+            onSignOut={() => {
+              void api("logout", {})
+                .then(() => {
+                  end();
+                  setData({});
+                })
+                .catch((e) => setError(e.message));
+            }}
+          />
         </div>
       </aside>
       <main>
@@ -2275,36 +2258,61 @@ function Session({ end }: { end: () => void }) {
                 {page === "settings" &&
                   user.role === "owner" &&
                   btn(
-                    "+ 创建账号",
+                    T("+ 创建账号", "+ Create account"),
                     () =>
                       setForm({
-                        title: "创建本地账号",
+                        title: T("创建账号", "Create account"),
                         fields: [
                           {
                             key: "username",
-                            label: "登录账号（小写字母开头）",
+                            label: T(
+                              "登录账号（小写字母开头）",
+                              "Username (start with a lowercase letter)",
+                            ),
                           },
-                          { key: "name", label: "显示姓名" },
-                          { key: "email", label: "账号邮箱", type: "email" },
-                          { key: "team", label: "团队编号", value: "default" },
+                          { key: "name", label: T("显示姓名", "Display name") },
+                          {
+                            key: "email",
+                            label: T("账号邮箱", "Account email"),
+                            type: "email",
+                          },
+                          {
+                            key: "team",
+                            label: T("团队编号", "Team ID"),
+                            value: "default",
+                          },
                           {
                             key: "role",
-                            label: "角色",
+                            label: T("角色", "Role"),
                             options: [
-                              { value: "sales", label: "销售" },
+                              { value: "sales", label: T("销售", "Sales") },
                               ...(!operating
-                                ? [{ value: "customer", label: "客户门户" }]
+                                ? [
+                                    {
+                                      value: "customer",
+                                      label: T("客户门户", "Customer portal"),
+                                    },
+                                  ]
                                 : []),
-                              { value: "owner", label: "管理" },
-                              { value: "manager", label: "经理" },
+                              { value: "owner", label: T("管理", "Owner") },
+                              { value: "manager", label: T("经理", "Manager") },
                             ],
                           },
                           {
                             key: "customer",
-                            label: "关联客户公司（客户账号必选）",
+                            label: T(
+                              "关联客户公司（客户账号必选）",
+                              "Company (required for customer accounts)",
+                            ),
                             required: false,
                             options: [
-                              { value: "", label: "员工账号无需选择" },
+                              {
+                                value: "",
+                                label: T(
+                                  "员工账号无需选择",
+                                  "Not required for staff accounts",
+                                ),
+                              },
                               ...rows("customerDirectory").map((c) => ({
                                 value: c.id,
                                 label: c.name,
@@ -2313,7 +2321,10 @@ function Session({ end }: { end: () => void }) {
                           },
                           {
                             key: "password",
-                            label: "初始密码（至少10位）",
+                            label: T(
+                              "初始密码（至少10位）",
+                              "Initial password (at least 10 characters)",
+                            ),
                             type: "password",
                             value: "",
                           },
@@ -2321,7 +2332,7 @@ function Session({ end }: { end: () => void }) {
                         submit: async (v) => {
                           const r = await api("users", v);
                           await load();
-                          setNotice("账号已创建");
+                          setNotice(T("账号已创建", "Account created"));
                           return r;
                         },
                       }),
@@ -3603,6 +3614,21 @@ function Session({ end }: { end: () => void }) {
                             data={pageData}
                             run={runInline}
                             currentUser={user.id}
+                            en={en}
+                            resetPassword={async (member, values) => {
+                              await api(
+                                "users/" +
+                                  encodeURIComponent(member.id) +
+                                  "/reset-password",
+                                values,
+                              );
+                              setNotice(
+                                T(
+                                  `已重置 ${member.username} 的密码`,
+                                  `Password reset for ${member.username}`,
+                                ),
+                              );
+                            }}
                             editTeam={(member) =>
                               openForm(
                                 T("调整员工团队", "Change staff team"),

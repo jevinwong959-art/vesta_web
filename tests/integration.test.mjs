@@ -1441,6 +1441,16 @@ test("self registration creates isolated customers, rejects privilege injection 
     ),
   );
   assert.deepEqual(responses.map((r) => r.status).sort(), [201, 400]);
+  const unavailable = await responses.find((r) => r.status === 400).json();
+  assert.equal(unavailable.code, "username_unavailable");
+  assert.equal(unavailable.field, "username");
+  const staff = {
+    username: body.username,
+    name: "Reserved name",
+    role: "sales",
+    password: body.password,
+  };
+  assert.deepEqual(await request("owner", "users", staff, 400), unavailable);
   async function verify(username) {
     const message = (await request("owner", "data/mails")).find(
       (m) => m.recipient === username && m.subject.includes("Verify"),
@@ -1456,6 +1466,7 @@ test("self registration creates isolated customers, rejects privilege injection 
     401,
   );
   await verify(body.username);
+  assert.deepEqual(await request("owner", "users", staff, 400), unavailable);
   const r = await fetch(url + "login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -3035,12 +3046,17 @@ test("self-service password change retains only the current session and revokes 
     [reset.id, reset],
   );
   const path = "password/change";
-  const body = { currentPassword, newPassword };
+  const body = { currentPassword, newPassword, confirmPassword: newPassword };
   await request(null, path, body, 401);
   await request("primary", path, body, 403, false);
   for (const [changes, code] of [
     [{ currentPassword: "IncorrectPass2026!" }, "invalid_current_password"],
-    [{ newPassword: currentPassword }, "password_unchanged"],
+    [
+      { newPassword: currentPassword, confirmPassword: currentPassword },
+      "password_unchanged",
+    ],
+    [{ confirmPassword: undefined }, "password_confirmation_required"],
+    [{ confirmPassword: newPassword + "x" }, "password_mismatch"],
     [{ newPassword: "short" }, "invalid_field"],
   ]) {
     assert.equal(
@@ -3121,4 +3137,175 @@ test("remembered, browser-only and legacy login sessions have the matching expir
     await request("expiry", "logout", {}, 201);
     await request("expiry", "me", undefined, 401);
   }
+});
+
+test("only management can reset another member and revoke that member's sessions and recovery links", async () => {
+  const member = {
+    username: "reset_employee",
+    role: "sales",
+    name: "Reset fixture",
+    password: "OriginalEmployee2026!",
+  };
+  const { id } = await request("owner", "users", member, 201);
+  const path = "users/" + id + "/reset-password";
+  const next = {
+    newPassword: "EmployeeReplacement2026!",
+    confirmPassword: "EmployeeReplacement2026!",
+  };
+  const session = await fetch(url + "login", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username: member.username,
+      password: member.password,
+      rememberMe: true,
+    }),
+  });
+  assert.equal(session.status, 201);
+  users.resetEmployee = {
+    ...(await session.json()),
+    cookie: session.headers.get("set-cookie").split(";")[0],
+  };
+  const { digest } = await import("../dist/server/auth.js");
+  const token = "b".repeat(64);
+  const link = {
+    id: digest(token),
+    user: id,
+    used: false,
+    expires: Date.now() + 60000,
+  };
+  await client.query(
+    "INSERT INTO records(kind,id,data) VALUES('resets',$1,$2)",
+    [link.id, link],
+  );
+  await request(null, path, next, 401);
+  await request("owner", path, next, 403, false);
+  for (const role of ["sales", "manager", "buyer"])
+    await request(role, path, next, 403);
+  assert.equal(
+    (
+      await request(
+        "owner",
+        "users/" + users.owner.id + "/reset-password",
+        next,
+        400,
+      )
+    ).code,
+    "self_reset_denied",
+  );
+  const bad = await request(
+    "owner",
+    path,
+    { ...next, confirmPassword: "DifferentPassword2026!" },
+    400,
+  );
+  assert.equal(bad.code, "password_mismatch");
+  assert.equal(bad.field, "confirmPassword");
+  assert.equal(
+    (await request("owner", path, { newPassword: next.newPassword }, 400)).code,
+    "password_confirmation_required",
+  );
+  await request(
+    "owner",
+    path,
+    { newPassword: "short", confirmPassword: "short" },
+    400,
+  );
+  await request("resetEmployee", "me");
+  assert.deepEqual(await request("owner", path, next, 201), { ok: true });
+  await request("resetEmployee", "me", undefined, 401);
+  await request("owner", "me");
+  await request("buyer", "me");
+  await request(
+    null,
+    "login",
+    { username: member.username, password: member.password },
+    401,
+  );
+  await request(
+    null,
+    "password/reset",
+    { token, password: member.password },
+    400,
+  );
+  await request(
+    null,
+    "login",
+    { username: member.username, password: next.newPassword },
+    201,
+  );
+  const audits = (
+    await client.query(
+      "SELECT data FROM records WHERE kind='audits' AND data->>'entity'=$1 AND data->>'action'='admin-password-reset'",
+      [id],
+    )
+  ).rows;
+  assert.equal(audits.length, 1);
+  assert.equal(audits[0].data.actor, users.owner.id);
+  assert.deepEqual(Object.keys(audits[0].data).sort(), [
+    "action",
+    "actor",
+    "at",
+    "entity",
+    "id",
+  ]);
+  await request("owner", "users/" + id + "/active", { active: false }, 201);
+  await request(
+    "owner",
+    path,
+    { newPassword: member.password, confirmPassword: member.password },
+    201,
+  );
+  await request(
+    null,
+    "login",
+    { username: member.username, password: member.password },
+    401,
+  );
+  assert.equal(
+    (await request("owner", "users", member, 400)).code,
+    "username_unavailable",
+  );
+});
+
+test("expired reservations allow one concurrent creation for a normalized username", async () => {
+  const name = "expired_reservation";
+  const pending = {
+    id: "expired-reservation",
+    username: name,
+    expires: Date.now() - 1000,
+    used: false,
+  };
+  await client.query(
+    "INSERT INTO records(kind,id,data) VALUES('registrations',$1,$2)",
+    [pending.id, pending],
+  );
+  const attempts = await Promise.all(
+    [name, " " + name + " "].map((username) =>
+      fetch(url + "users", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Cookie: users.owner.cookie,
+          "X-CSRF-Token": users.owner.csrf,
+        },
+        body: JSON.stringify({
+          username,
+          name: "Unique fixture",
+          role: "sales",
+          password: "NewEmployee2026!",
+        }),
+      }),
+    ),
+  );
+  assert.deepEqual(attempts.map((r) => r.status).sort(), [201, 400]);
+  assert.equal(
+    (await attempts.find((r) => r.status === 400).json()).code,
+    "username_unavailable",
+  );
+  assert.equal(
+    (await client.query("SELECT id FROM users WHERE username=$1", [name]))
+      .rowCount,
+    1,
+  );
 });

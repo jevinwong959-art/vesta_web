@@ -3,6 +3,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { X, Plus } from "lucide-react";
 import { fmt as money } from "./workspace";
 import { PasswordInput } from "./password-input";
+import { errorText, type TradeError } from "./trade-language";
 import type { Form } from "./form-types";
 type Row = { id: string; [key: string]: any };
 
@@ -38,6 +39,10 @@ export default function FormModal({
     [allocations, setAllocations] = useState(form.allocations || []),
     [busy, setBusy] = useState(false),
     [error, setError] = useState("");
+  const [fieldError, setFieldError] = useState<{
+    key: string;
+    message: string;
+  } | null>(null);
   const [photo, setPhoto] = useState("");
   const [photoReading, setPhotoReading] = useState(false);
   const photoReader = useRef<FileReader | null>(null);
@@ -179,14 +184,29 @@ export default function FormModal({
                 />
               ) : (
                 <input
+                  name={f.key}
                   type={f.type || "text"}
                   step={f.type === "number" ? "any" : undefined}
                   value={values[f.key]}
-                  onChange={(e) =>
-                    setValues({ ...values, [f.key]: e.target.value })
+                  aria-invalid={fieldError?.key === f.key || undefined}
+                  aria-describedby={
+                    fieldError?.key === f.key ? "form-field-error" : undefined
                   }
+                  onChange={(e) => {
+                    if (fieldError?.key === f.key) setFieldError(null);
+                    setValues({ ...values, [f.key]: e.target.value });
+                  }}
                   required={f.required !== false}
                 />
+              )}
+              {fieldError?.key === f.key && (
+                <small
+                  role="alert"
+                  id="form-field-error"
+                  className="field-error"
+                >
+                  {fieldError.message}
+                </small>
               )}
             </label>
           )}
@@ -213,8 +233,10 @@ export default function FormModal({
         <form
           onSubmit={async (e) => {
             e.preventDefault();
+            const fields = e.currentTarget.elements;
             setBusy(true);
             setError("");
+            setFieldError(null);
             try {
               if (form.quote && values.currency === "USD" && !canConvert)
                 throw Error(
@@ -235,8 +257,20 @@ export default function FormModal({
               });
               onSuccess();
             } catch (e) {
-              setError((e as Error).message);
-              onError((e as Error).message);
+              const problem = e as TradeError;
+              const control = problem.field && fields.namedItem(problem.field);
+              if (control instanceof HTMLInputElement && problem.field) {
+                setFieldError({
+                  key: problem.field,
+                  message: errorText(problem, (zh, english) =>
+                    en ? english : zh,
+                  ),
+                });
+                control.focus();
+              } else {
+                setError(problem.message);
+                onError(problem.message);
+              }
             } finally {
               setBusy(false);
             }
