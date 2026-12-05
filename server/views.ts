@@ -168,7 +168,11 @@ export async function searchView(u: User, query: string) {
   return results.slice(0, 100);
 }
 
-export function businessExport(kind: string, rows: any[]) {
+export function businessExport(
+  kind: string,
+  rows: any[],
+  allocationLabels = new Map<string, string>(),
+) {
   const schemas: Record<string, [string, (r: any) => any][]> = {
     products: [
       ["SKU", (r) => r.sku],
@@ -254,6 +258,9 @@ export function businessExport(kind: string, rows: any[]) {
       "etd",
       "eta",
       "container",
+      "containerNumber",
+      "invoice",
+      "notes",
       "approvedBy",
       "currency",
       "amount",
@@ -272,7 +279,12 @@ export function businessExport(kind: string, rows: any[]) {
       key,
       (r) =>
         Array.isArray(r[key])
-          ? r[key].map((a: any) => a.id + "=" + a.amount).join(" / ")
+          ? r[key]
+              .map(
+                (a: any) =>
+                  (allocationLabels.get(a.id) || a.id) + "=" + a.amount,
+              )
+              .join(" / ")
           : r[key],
     ]);
   if (kind === "bills" || kind === "freights")
@@ -280,6 +292,15 @@ export function businessExport(kind: string, rows: any[]) {
       "未付余额",
       (r) => Number((r.amount - r.paid).toFixed(2)),
     ]);
+  if (kind === "freights") {
+    for (const [k, title] of Object.entries({
+      freight: "运费",
+      duty: "关税",
+      inspection: "查验费",
+      port: "港前费",
+    }))
+      schemas[kind].push([title, (r) => r.charges?.[k] ?? ""]);
+  }
   const cols = schemas[kind];
   if (kind === "products" && rows.some((r) => r.cost !== undefined))
     cols.push(["成本CNY", (r) => r.cost]);

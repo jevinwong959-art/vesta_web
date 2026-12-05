@@ -1,8 +1,8 @@
 import ExcelJS from "exceljs";
-import type {
+import {
   calculateQuoteLine,
-  QuoteLine,
-  QuoteSettings,
+  type QuoteLine,
+  type QuoteSettings,
 } from "./container-pricing";
 
 export type QuoteDetails = {
@@ -144,7 +144,17 @@ function appendPricing(
     formula(`Z${r}`, `X${r}*P${r}`, price.profitContainer);
     formula(`AA${r}`, `W${r}+X${r}`, price.unitPrice, "0.000000");
     formula(`AB${r}`, `AA${r}*H${r}`, price.rawTotal);
-    formula(`AC${r}`, `ROUND(AA${r},2)`, price.customerUnit);
+    const current = calculateQuoteLine(line, settings, margin);
+    if (current && current.customerUnit !== price.customerUnit) {
+      // Historical quotes keep their issued box price when Excel recalculates.
+      const cell = sheet.getCell("AC" + r);
+      cell.value = price.customerUnit;
+      cell.numFmt = "0.00";
+      cell.note =
+        "历史版本已采用的箱价 / Box price applied in this historical version";
+    } else {
+      formula("AC" + r, "ROUND(AA" + r + ",2)", price.customerUnit);
+    }
     formula(`AD${r}`, `AC${r}*H${r}`, price.customerTotal);
   }
   const last = lines.length + 1;
@@ -184,6 +194,21 @@ export async function quoteCostWorkbook(q: Record<string, any>) {
     "报价单价",
     "行金额",
   ]);
+  const details = {
+    reference: q.id,
+    customer: q.customerSnapshot.name,
+    validThrough: q.valid,
+    terms: q.terms,
+  };
+  const head = q.containerPricingHead;
+  let pricingRow = 1;
+  if (head) {
+    const lines = q.items
+      .map((item: Record<string, any>) => q.containerPricing?.[item.product])
+      .filter(Boolean);
+    if (lines.length)
+      appendPricing(workbook, details, head.settings, head.margin, lines, "");
+  }
   for (const [index, item] of q.items.entries()) {
     const saved = q.containerPricing?.[item.product],
       n = index + 2;
@@ -199,21 +224,21 @@ export async function quoteCostWorkbook(q: Record<string, any>) {
       item.price,
     ]);
     if (saved) {
-      appendPricing(
-        workbook,
-        {
-          reference: q.id,
-          customer: q.customerSnapshot.name,
-          validThrough: q.valid,
-          terms: q.terms,
-        },
-        saved.settings,
-        saved.margin,
-        [saved],
-        String(n),
-      );
+      if (!head)
+        appendPricing(
+          workbook,
+          details,
+          saved.settings,
+          saved.margin,
+          [saved],
+          String(n),
+        );
+      pricingRow++;
+      const boxPriceCell = head
+        ? "Pricing!AC" + pricingRow
+        : "Pricing" + n + "!AC2";
       row.getCell(8).value = {
-        formula: "ROUND(Pricing" + n + "!AC2*F" + n + "/G" + n + ",2)",
+        formula: "ROUND(" + boxPriceCell + "*F" + n + "/G" + n + ",2)",
         result: item.price,
       };
     }

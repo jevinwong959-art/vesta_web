@@ -12,6 +12,96 @@ import { PDFDocument } from "pdf-lib";
 import { SMTPServer } from "smtp-server";
 import { startDatabase } from "../scripts/database.mjs";
 
+async function verifySupplierAdvance(owner) {
+  const button = (scope, name) =>
+    scope.getByRole("button", { name, exact: true });
+  const panel = owner.locator(".trade-panel");
+  await button(owner.locator("nav"), "供应商应付").click();
+  await button(panel, "汇款记录").click();
+  await button(panel, "新增汇款分摊").click();
+  const form = panel.locator("form.trade-form");
+  await form.getByLabel("收款公司").fill("UAT Advance Supplier");
+  await form.getByLabel("付款参考号").fill("UAT-ADV-690");
+  await form.getByLabel("付款日期").fill("2026-12-05");
+  await form.getByLabel("币种").selectOption("USD");
+  await form.getByLabel("金额", { exact: true }).fill("175");
+  await button(form, "保存").click();
+  const record = panel
+    .locator(".supplier-record")
+    .filter({ hasText: "UAT-ADV-690" });
+  await record.getByText("未分配 USD 175.00", { exact: true }).waitFor();
+  await button(panel, "供应商账单").click();
+  await button(panel, "新增供应商账单").click();
+  await form.getByLabel("收款公司").fill("UAT Advance Supplier");
+  await form.getByLabel("开票日期").fill("2026-12-05");
+  await form.getByLabel("到期日").fill("2026-12-15");
+  await form.getByLabel("币种").selectOption("USD");
+  for (const [id, n] of [
+    ["ADV-INV-1", "100"],
+    ["ADV-INV-2", "50"],
+  ]) {
+    await form.getByLabel("发票号").fill(id);
+    await form.getByLabel("金额", { exact: true }).fill(n);
+    await button(form, "保存").click();
+    await panel.getByLabel("选择账单 " + id).waitFor();
+  }
+  await button(panel, "UAT Advance Supplier · USD").click();
+  await button(panel, "汇款记录").click();
+  await record.locator("summary").first().click();
+  await record.locator("summary").filter({ hasText: "分摊剩余汇款" }).click();
+  const allocate = record.locator("form.trade-form");
+  await button(allocate, "添加分摊行").click();
+  for (const [i, id, n] of [
+    [1, "ADV-INV-1", "100"],
+    [2, "ADV-INV-2", "50"],
+  ]) {
+    const select = allocate.getByLabel("分摊账单 " + i);
+    await select.selectOption(
+      await select
+        .locator("option")
+        .filter({ hasText: id })
+        .getAttribute("value"),
+    );
+    await allocate.getByLabel("分摊金额 " + i).fill(n);
+  }
+  await button(allocate, "保存").click();
+  await record.getByText("未分配 USD 25.00", { exact: true }).waitFor();
+  for (const [id, n] of [
+    ["ADV-INV-1", "100.00"],
+    ["ADV-INV-2", "50.00"],
+  ]) {
+    await record
+      .locator(".finance-allocations dl > div")
+      .filter({ hasText: id })
+      .getByText("USD " + n, { exact: true })
+      .waitFor();
+  }
+  for (const filename of ["advance-order.pdf", "bank-receipt.pdf"]) {
+    const pdf = await PDFDocument.create();
+    pdf.addPage();
+    pdf.setTitle(filename);
+    const buffer = Buffer.from(await pdf.save());
+    await record
+      .locator('input[type="file"]')
+      .setInputFiles({ name: filename, mimeType: "application/pdf", buffer });
+    const link = record.getByRole("link", { name: filename });
+    await link.waitFor();
+    const href = await link.getAttribute("href");
+    const response = await owner.request.get(new URL(href, owner.url()).href);
+    assert.equal(response.status(), 200);
+    assert.deepEqual(await response.body(), buffer);
+  }
+  assert.equal(await record.getByRole("link").count(), 2);
+  const previous = owner.viewportSize();
+  await owner.setViewportSize({ width: 390, height: 844 });
+  assert(
+    await owner.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth,
+    ),
+  );
+  await owner.setViewportSize(previous);
+}
+
 async function reconcileCards(p) {
   let n = 0;
   const nav = async (s) =>
@@ -64,6 +154,11 @@ async function reconcileCards(p) {
     "客户与跟进",
   ]) {
     await nav(s);
+    if (s === "待办与提醒")
+      await p
+        .locator(".tabs")
+        .getByRole("button", { name: "待处理", exact: true })
+        .click();
     for (const curr of s === "回款管理" ? ["CNY", "USD"] : ["CNY"]) {
       if (s === "回款管理") await p.getByLabel("回款币种").selectOption(curr);
       for (const card of await p.locator(".crm-stat").all()) {
@@ -242,11 +337,10 @@ test(
         .waitFor();
       assert.equal(await owner.locator(".trade-panel form").count(), 0);
       await nav(owner, "客户与跟进");
-      await owner.getByText("文字／语音快速录入", { exact: true }).click();
-      const quick = owner
-        .locator("details")
-        .filter({ has: owner.getByText("文字／语音快速录入", { exact: true }) })
-        .last();
+      await owner
+        .getByRole("button", { name: "快速录入", exact: true })
+        .click();
+      const quick = owner.getByRole("dialog", { name: "文字／语音快速录入" });
       await quick.getByLabel("录入内容").fill("测试任务 2099-03-04");
       await quick.getByRole("button", { name: "生成草稿" }).click();
       assert.equal(
@@ -285,6 +379,7 @@ test(
       );
       await quick.getByRole("button", { name: "生成草稿" }).click();
       await quick.getByLabel("任务标题").fill("已核对的虚构任务");
+      await quick.getByLabel("截止日期").fill("2099-03-04");
       await quick.getByRole("button", { name: "确认提交" }).click();
       await quick.getByText("已保存", { exact: true }).waitFor();
       assert.equal(
@@ -304,11 +399,18 @@ test(
       });
       await quick.getByRole("button", { name: "语音输入" }).click();
       await quick.getByText("未取得语音，可继续输入文字。").waitFor();
-      await quick.getByLabel("录入内容").fill("文字录入任务");
+      await quick.getByLabel("录入内容").fill("明天文字录入任务");
       await quick.getByRole("button", { name: "生成草稿" }).click();
       await quick.getByRole("button", { name: "确认提交" }).click();
       await quick.getByText("已保存", { exact: true }).waitFor();
       assert.equal(await taskCount(), 2);
+      await quick
+        .getByRole("button", { name: "关闭", exact: true })
+        .first()
+        .click();
+      await nav(owner, "待办与提醒");
+      await owner.getByLabel("搜索任务").fill("已核对的虚构任务");
+      assert.equal(await owner.locator(".task-record").count(), 1);
       await nav(owner, "供应商应付");
       await owner.getByText("还没有供应商账单。").waitFor();
       await owner.getByText("新增供应商账单", { exact: true }).click();
@@ -418,9 +520,11 @@ test(
       for (const [label, value] of [
         ["货代", "Fixture Forwarder"],
         ["工作号", "JOB-660"],
+        ["货代发票号", "FORWARDER-690"],
         ["预计起运", "2026-02-01"],
         ["预计到达", "2026-02-15"],
-        ["金额", "160"],
+        ["运费", "140"],
+        ["关税", "20"],
       ])
         await voyage.getByLabel(label, { exact: true }).fill(value);
       await voyage.getByLabel("币种").selectOption("USD");
@@ -449,6 +553,7 @@ test(
         await freight.getByText("登记付款", { exact: true }).count(),
         0,
       );
+      await verifySupplierAdvance(owner);
       await nav(owner, "经营总览");
       await nav(owner, "权限与设置");
       for (const [username, role] of [
@@ -466,6 +571,17 @@ test(
         await owner.getByLabel(/^角色/).selectOption(role);
         await save(owner);
       }
+      const employee = owner
+        .locator(".access-member")
+        .filter({ hasText: "supervisor" });
+      await employee.getByRole("button", { name: "编辑授权" }).click();
+      await employee.locator('select[name="freight"]').selectOption("yes");
+      await employee.getByRole("button", { name: "保存", exact: true }).click();
+      await employee.getByText("仅本人经手的海运费").waitFor();
+      await employee.getByRole("button", { name: "编辑授权" }).click();
+      await employee.locator('select[name="freight"]').selectOption("no");
+      await employee.getByRole("button", { name: "保存", exact: true }).click();
+      await employee.getByText("无财务或货代授权").waitFor();
       await nav(owner, "产品与价格");
       await button(owner, "+ 新增产品").click();
       for (const [field, v] of [
@@ -522,11 +638,11 @@ test(
       await save(sales);
       await refresh(owner);
       await nav(owner, "报价与审批");
-      await owner.getByText("整柜核价与内部 Excel", { exact: true }).click();
+      await button(owner, "整柜核价").first().click();
       const costPanel = owner
         .locator("details.trade-panel")
         .filter({ hasText: "整柜核价与内部 Excel" });
-      await costPanel.getByLabel("报价与商品").selectOption({ index: 1 });
+
       const cartons = costPanel.getByLabel("箱数", { exact: true });
       const packing = costPanel.getByLabel("每箱件数", { exact: true });
       const units = Number(await cartons.inputValue());
@@ -534,9 +650,14 @@ test(
       assert.equal(await cartons.inputValue(), "1");
       await cartons.fill("2");
       await costPanel.getByText(/请调整箱数或每箱件数/).waitFor();
-      assert(await button(costPanel, "采用本行价格").isDisabled());
+      assert(await button(costPanel, "采用本次核价").isDisabled());
       await packing.fill(String(units + 1));
       assert.equal(await cartons.inputValue(), "");
+      await button(owner, "放弃本次核价修改").click();
+      await owner
+        .getByRole("button", { name: "关闭", exact: true })
+        .last()
+        .click();
       await nav(sales, "报价与审批");
       await button(sales, "查看详情").click();
       await button(sales, "提交审批").click();

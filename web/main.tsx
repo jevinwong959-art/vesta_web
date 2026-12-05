@@ -168,8 +168,9 @@ const portalTitles: Record<string, [string, string]> = {
 };
 import { TradeLanguage, errorText, type TradeError } from "./trade-language";
 import { Pricing, Identifiers } from "./trade-forms";
-import { Finance, Grants } from "./trade-finance";
-import { TaskPanel } from "./tasks";
+import { Finance } from "./trade-finance";
+import { Grants } from "./member-access";
+import { NewTask, QuickEntry, TaskPanel } from "./tasks";
 import { Commissions } from "./commissions";
 const navigation = [
   ["dashboard", "经营总览", "Overview", LayoutDashboard],
@@ -231,7 +232,12 @@ function Session({ end }: { end: () => void }) {
     [printQuote, setPrintQuote] = useState<Row | null>(null),
     [paymentTab, setPaymentTab] = useState("receivables"),
     [paymentCurrency, setPaymentCurrency] = useState("CNY"),
-    [taskTab, setTaskTab] = useState("todo"),
+    [taskTab, setTaskTab] = useState("assigned"),
+    [entry, setEntry] = useState<{
+      mode: "task" | "quick";
+      customer?: string;
+      order?: Row;
+    } | null>(null),
     [settingsTab, setSettingsTab] = useState("permissions"),
     [reference, setReference] = useState<string | null>(null);
   const activeSession = useRef(user?.csrf);
@@ -254,6 +260,7 @@ function Session({ end }: { end: () => void }) {
   }, [user, en]);
   useEffect(() => {
     setRequestOpen(false);
+    setEntry(null);
     setRequestDraft(null);
     setBasket([]);
     setBasketUndo(null);
@@ -362,13 +369,15 @@ function Session({ end }: { end: () => void }) {
         setReferenceDate(health.referenceDate);
         setReference(health.referenceDate);
         setData(next);
-        setDetail((previous) =>
-          previous?.id &&
-          (previous.detailKind === "quotes" ||
-            String(previous.id).startsWith("QT-"))
-            ? next.quotes?.find((row: Row) => row.id === previous.id) || null
-            : previous,
-        );
+        setDetail((previous) => {
+          if (!previous?.id) return previous;
+          const kind =
+            previous.detailKind ||
+            (String(previous.id).startsWith("QT-") ? "quotes" : "");
+          if (kind !== "quotes" && kind !== "orders") return previous;
+          const updated = next[kind]?.find((r: Row) => r.id === previous.id);
+          return updated ? { ...updated, detailKind: kind } : null;
+        });
         setLastSync(new Date().toLocaleString());
       }
     } catch (error) {
@@ -435,12 +444,14 @@ function Session({ end }: { end: () => void }) {
     return () => clearTimeout(timer);
   }, [notice]);
   const section =
-    ["settings", "customers", "finance", "freight", "commissions"].includes(
+    ["settings", "notifications", "finance", "freight", "commissions"].includes(
       page,
     ) && !portal
       ? page === "freight"
         ? "finance"
-        : page
+        : page === "notifications"
+          ? "tasks"
+          : page
       : "";
   const [trade, setTrade] = useState<{
     section: string;
@@ -481,7 +492,41 @@ function Session({ end }: { end: () => void }) {
     ) : (
       <p role="status">{T("正在加载业务记录…", "Loading records…")}</p>
     );
+  const [pricingDirty, setPricingDirty] = useState(false);
+  const [pricingReset, setPricingReset] = useState(0);
+  function closeDetail() {
+    if (pricingDirty && busy) return;
+    if (
+      !pricingDirty ||
+      window.confirm(
+        T(
+          "放弃本次尚未采用的核价修改并关闭？",
+          "Discard unapplied pricing changes and close?",
+        ),
+      )
+    )
+      setDetail(null);
+  }
   const runInline = (name: string, payload: any) => run(name, payload, true);
+  const [entryStaff, setEntryStaff] = useState<Row[] | null>(null);
+  const [entryLoadError, setEntryLoadError] = useState(false);
+  const [entryRetry, setEntryRetry] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setEntryStaff(null);
+    setEntryLoadError(false);
+    if (entry && user && !portal)
+      api("trade/workspace?section=task-entry")
+        .then((rows) => {
+          if (active) setEntryStaff(rows.tradeStaff);
+        })
+        .catch(() => {
+          if (active) setEntryLoadError(true);
+        });
+    return () => {
+      active = false;
+    };
+  }, [entry, user, entryRetry]);
   async function run(name: string, payload: any, inline = false) {
     setBusy(true);
     setError("");
@@ -745,6 +790,7 @@ function Session({ end }: { end: () => void }) {
       else setDetail({ ...row, detailKind: kind });
       return;
     }
+    setTaskTab("todo");
     go("notifications");
     setQuery(n.entity || "");
   }
@@ -1625,6 +1671,14 @@ function Session({ end }: { end: () => void }) {
           </div>
           <div className="top-actions">
             {!portal && (
+              <button
+                className="btn compact entry-trigger"
+                onClick={() => setEntry({ mode: "quick" })}
+              >
+                {T("快速录入", "Quick entry")}
+              </button>
+            )}
+            {!portal && (
               <form
                 className="top-search"
                 onSubmit={(e) => {
@@ -1700,7 +1754,12 @@ function Session({ end }: { end: () => void }) {
                     ? T(...portalTitles[page])
                     : T(title?.[1] || "", title?.[2] || "")}
                 </h1>
-                {!["finance", "freight", "commissions"].includes(page) && (
+                {![
+                  "finance",
+                  "freight",
+                  "commissions",
+                  "notifications",
+                ].includes(page) && (
                   <p>
                     {T(
                       (portal
@@ -1876,7 +1935,11 @@ function Session({ end }: { end: () => void }) {
               onOrder={openOrder}
             />
           )}
-          {summaries[page] && !portal && <Stats items={summaries[page]} />}
+          {summaries[page] &&
+            !portal &&
+            !(page === "notifications" && taskTab === "assigned") && (
+              <Stats items={summaries[page]} />
+            )}
           {summaryDetail?.page === page && (
             <Dialog
               title={summaryDetail.label}
@@ -1910,7 +1973,14 @@ function Session({ end }: { end: () => void }) {
                   <Search size={16} />
                   <input
                     aria-label={T("搜索", "Search")}
-                    placeholder={T("搜索当前记录…", "Search records…")}
+                    placeholder={
+                      page === "orders" && !portal
+                        ? T(
+                            "搜索客户、订单、PI、PO 或发票号",
+                            "Search customer, order, PI, PO or invoice",
+                          )
+                        : T("搜索当前记录…", "Search records…")
+                    }
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
                   />
@@ -2379,6 +2449,8 @@ function Session({ end }: { end: () => void }) {
               data={data}
               user={user}
               openCustomer={query}
+              onNewTask={(c) => setEntry({ mode: "task", customer: c.id })}
+              newTaskLabel={T("新建跟进任务", "Create follow-up task")}
               onFollow={follow}
               onEdit={createCustomer}
               onImport={() => setImportKind("customers")}
@@ -2442,13 +2514,6 @@ function Session({ end }: { end: () => void }) {
             </section>
           )}
           <TradeLanguage.Provider value={T}>
-            {page === "customers" &&
-              !portal &&
-              (pageData ? (
-                <TaskPanel data={pageData} user={user} run={runInline} />
-              ) : (
-                tradeFeedback
-              ))}
             {page === "commissions" &&
               !portal &&
               (pageData ? (
@@ -2475,19 +2540,6 @@ function Session({ end }: { end: () => void }) {
               ) : (
                 tradeFeedback
               ))}
-            {page === "settings" &&
-              user.role === "owner" &&
-              (pageData ? (
-                <Grants data={pageData} run={runInline} />
-              ) : (
-                tradeFeedback
-              ))}
-            {page === "quotes" && user.role === "owner" && (
-              <Pricing quotes={rows("quotes")} run={runInline} />
-            )}
-            {page === "orders" && !portal && (
-              <Identifiers orders={rows("orders")} run={runInline} />
-            )}
           </TradeLanguage.Provider>
           {page === "quotes" && (
             <section className="card">
@@ -2545,7 +2597,14 @@ function Session({ end }: { end: () => void }) {
                       )}
                     </>,
                     q.valid,
-                    btn(T("查看详情", "View details"), () => setDetail(q)),
+                    <div className="actions">
+                      {btn(T("查看详情", "View details"), () => setDetail(q))}
+                      {user.role === "owner" &&
+                        q.status === "draft" &&
+                        btn(T("整柜核价", "Container pricing"), () =>
+                          setDetail({ ...q, detailKind: "quotes" }),
+                        )}
+                    </div>,
                   ]),
               )}
             </section>
@@ -2602,6 +2661,18 @@ function Session({ end }: { end: () => void }) {
                     <strong>
                       {o.id}
                       <small className="sub">{o.eta}</small>
+                      {!portal && (
+                        <small className="sub">
+                          {[
+                            o.piNumber,
+                            o.poNumber && "PO " + o.poNumber,
+                            o.invoiceNumber &&
+                              T("发票 ", "Invoice ") + o.invoiceNumber,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </small>
+                      )}
                     </strong>,
                     <>
                       {customer(o.customer)}
@@ -3092,12 +3163,20 @@ function Session({ end }: { end: () => void }) {
           {page === "notifications" && (
             <div className="tabs">
               {[
+                ...(!portal
+                  ? [["assigned", T("跟进任务", "Follow-up tasks")]]
+                  : []),
                 ["todo", T("待处理", "To do")],
                 ["history", T("提醒历史", "History")],
                 ...(!portal ? [["rules", T("提醒规则", "Rules")]] : []),
               ].map(([key, label]) => (
                 <button
-                  className={taskTab === key ? "active" : ""}
+                  className={
+                    taskTab === key ||
+                    (portal && taskTab === "assigned" && key === "todo")
+                      ? "active"
+                      : ""
+                  }
                   key={key}
                   onClick={() => setTaskTab(key)}
                 >
@@ -3105,6 +3184,20 @@ function Session({ end }: { end: () => void }) {
                 </button>
               ))}
             </div>
+          )}
+          {page === "notifications" && !portal && taskTab === "assigned" && (
+            <TradeLanguage.Provider value={T}>
+              {pageData ? (
+                <TaskPanel
+                  data={pageData}
+                  user={user}
+                  run={runInline}
+                  onNew={() => setEntry({ mode: "task" })}
+                />
+              ) : (
+                tradeFeedback
+              )}
+            </TradeLanguage.Provider>
           )}
           {page === "notifications" && taskTab === "rules" && (
             <section className="card profile-page">
@@ -3126,67 +3219,69 @@ function Session({ end }: { end: () => void }) {
               )}
             </section>
           )}
-          {page === "notifications" && taskTab !== "rules" && (
-            <>
-              <div className="notice-box">
-                {T(
-                  "提醒由后端持续扫描。已读不会重置业务跟进时间。",
-                  "Reminders run on the server. Reading does not reset follow-up dates.",
-                )}
-              </div>
-              {["owner", "manager"].includes(user.role) && (
-                <div className="section-gap">
-                  {btn("立即扫描", () => perform("scan", {}))}
+          {page === "notifications" &&
+            taskTab !== "rules" &&
+            (portal || taskTab !== "assigned") && (
+              <>
+                <div className="notice-box">
+                  {T(
+                    "提醒由后端持续扫描。已读不会重置业务跟进时间。",
+                    "Reminders run on the server. Reading does not reset follow-up dates.",
+                  )}
                 </div>
-              )}
-              <section className="card section-gap">
-                {table(
-                  [
-                    T("提醒", "Notification"),
-                    T("关联记录", "Record"),
-                    T("状态", "Status"),
-                    T("操作", "Action"),
-                  ],
-                  filtered("notifications")
-                    .filter((n) => taskTab === "history" || !n.resolved)
-                    .map((n) => [
-                      <>
-                        {notificationTitle(n, en)}
-                        <small className="sub">
-                          {n.due ? new Date(n.due).toLocaleString() : ""} ·{" "}
-                          {n.level === "escalation"
-                            ? T("升级提醒", "Escalated")
-                            : T("常规提醒", "Standard")}{" "}
-                          ·{" "}
-                          {rows("salesDirectory").find(
-                            (s) => s.id === n.recipient,
-                          )?.name ||
-                            {
-                              owner: T("管理", "Owner"),
-                              manager: T("经理", "Manager"),
-                              sales: T("销售", "Sales"),
-                            }[n.recipient as string] ||
-                            n.recipient}
-                        </small>
-                      </>,
-                      <button className="link" onClick={() => openTask(n)}>
-                        {notificationEntity(n, data, en)}
-                      </button>,
-                      n.resolved
-                        ? T("已解除", "Resolved")
-                        : n.read
-                          ? T("已读，待处理", "Read, pending")
-                          : T("未读", "Unread"),
-                      !n.read
-                        ? btn(T("标记已读", "Mark as read"), () =>
-                            perform("notification-read", { id: n.id }),
-                          )
-                        : "—",
-                    ]),
+                {["owner", "manager"].includes(user.role) && (
+                  <div className="section-gap">
+                    {btn("立即扫描", () => perform("scan", {}))}
+                  </div>
                 )}
-              </section>
-            </>
-          )}
+                <section className="card section-gap">
+                  {table(
+                    [
+                      T("提醒", "Notification"),
+                      T("关联记录", "Record"),
+                      T("状态", "Status"),
+                      T("操作", "Action"),
+                    ],
+                    filtered("notifications")
+                      .filter((n) => taskTab === "history" || !n.resolved)
+                      .map((n) => [
+                        <>
+                          {notificationTitle(n, en)}
+                          <small className="sub">
+                            {n.due ? new Date(n.due).toLocaleString() : ""} ·{" "}
+                            {n.level === "escalation"
+                              ? T("升级提醒", "Escalated")
+                              : T("常规提醒", "Standard")}{" "}
+                            ·{" "}
+                            {rows("salesDirectory").find(
+                              (s) => s.id === n.recipient,
+                            )?.name ||
+                              {
+                                owner: T("管理", "Owner"),
+                                manager: T("经理", "Manager"),
+                                sales: T("销售", "Sales"),
+                              }[n.recipient as string] ||
+                              n.recipient}
+                          </small>
+                        </>,
+                        <button className="link" onClick={() => openTask(n)}>
+                          {notificationEntity(n, data, en)}
+                        </button>,
+                        n.resolved
+                          ? T("已解除", "Resolved")
+                          : n.read
+                            ? T("已读，待处理", "Read, pending")
+                            : T("未读", "Unread"),
+                        !n.read
+                          ? btn(T("标记已读", "Mark as read"), () =>
+                              perform("notification-read", { id: n.id }),
+                            )
+                          : "—",
+                      ]),
+                  )}
+                </section>
+              </>
+            )}
           {page === "mails" && (
             <>
               <div className="notice-box">
@@ -3250,6 +3345,39 @@ function Session({ end }: { end: () => void }) {
               </div>
               {settingsTab === "permissions" && (
                 <>
+                  {user.role === "owner" &&
+                    (pageData ? (
+                      <TradeLanguage.Provider value={T}>
+                        <Grants
+                          data={pageData}
+                          run={runInline}
+                          currentUser={user.id}
+                          editTeam={(member) =>
+                            openForm(
+                              T("调整员工团队", "Change staff team"),
+                              [
+                                {
+                                  key: "team",
+                                  label: T("团队编号", "Team ID"),
+                                  value: member.team,
+                                },
+                              ],
+                              "staff-team",
+                              { id: member.id },
+                            )
+                          }
+                          toggleActive={(member) =>
+                            void api("users/" + member.id + "/active", {
+                              active: !member.active,
+                            })
+                              .then(load)
+                              .catch((e) => setError(e.message))
+                          }
+                        />
+                      </TradeLanguage.Provider>
+                    ) : (
+                      tradeFeedback
+                    ))}
                   <section className="card">
                     <div className="card-head">
                       <h3>四类角色与职责</h3>
@@ -3280,44 +3408,6 @@ function Session({ end }: { end: () => void }) {
                       ],
                     )}
                   </section>
-                  {["owner"].includes(user.role) && (
-                    <section className="card section-gap">
-                      {table(
-                        ["账号", "姓名", "角色", "团队", "状态", "操作"],
-                        rows("users").map((u) => [
-                          u.username,
-                          u.name,
-                          roles[u.role],
-                          ["manager", "sales"].includes(u.role)
-                            ? btn(u.team, () =>
-                                openForm(
-                                  "调整员工团队",
-                                  [
-                                    {
-                                      key: "team",
-                                      label: "团队编号",
-                                      value: u.team,
-                                    },
-                                  ],
-                                  "staff-team",
-                                  { id: u.id },
-                                ),
-                              )
-                            : "—",
-                          u.active ? "启用" : "停用",
-                          user.role === "owner" && u.id !== user.id
-                            ? btn(u.active ? "停用并撤销登录" : "启用", () => {
-                                void api("users/" + u.id + "/active", {
-                                  active: !u.active,
-                                })
-                                  .then(load)
-                                  .catch((e) => setError(e.message));
-                              })
-                            : "—",
-                        ]),
-                      )}
-                    </section>
-                  )}
                 </>
               )}
               {user.role === "owner" && settingsTab === "rules" && (
@@ -3488,6 +3578,49 @@ function Session({ end }: { end: () => void }) {
             );
           }}
         />
+      )}
+      {entry && !portal && (
+        <Dialog
+          title={
+            entry.mode === "quick"
+              ? T("文字／语音快速录入", "Quick entry by text or voice")
+              : T("新建跟进任务", "Create follow-up task")
+          }
+          onClose={() => setEntry(null)}
+        >
+          <TradeLanguage.Provider value={T}>
+            {entryStaff ? (
+              entry.mode === "quick" ? (
+                <QuickEntry
+                  data={{ ...data, tradeStaff: entryStaff }}
+                  user={user}
+                  run={runInline}
+                  order={entry.order}
+                />
+              ) : (
+                <NewTask
+                  data={{ ...data, tradeStaff: entryStaff }}
+                  user={user}
+                  run={runInline}
+                  customer={entry.customer}
+                  onSaved={() => setEntry(null)}
+                />
+              )
+            ) : entryLoadError ? (
+              <p role="alert">
+                {T("无法加载可选负责人。", "Could not load assignees.")}{" "}
+                <button
+                  className="btn"
+                  onClick={() => setEntryRetry((v) => v + 1)}
+                >
+                  {T("重试", "Retry")}
+                </button>
+              </p>
+            ) : (
+              <p role="status">{T("正在加载…", "Loading…")}</p>
+            )}
+          </TradeLanguage.Provider>
+        </Dialog>
       )}
       {printQuote && (
         <QuoteDocument
@@ -3880,7 +4013,7 @@ function Session({ end }: { end: () => void }) {
               <button
                 className="icon-btn"
                 aria-label={T("关闭", "Close")}
-                onClick={() => setDetail(null)}
+                onClick={closeDetail}
               >
                 <X />
               </button>
@@ -3899,6 +4032,20 @@ function Session({ end }: { end: () => void }) {
               />
             )}
             <div className="modal-body">
+              <TradeLanguage.Provider value={T}>
+                {(detail.detailKind || page) === "quotes" &&
+                  user.role === "owner" && (
+                    <Pricing
+                      key={detail.id + "/" + pricingReset}
+                      quote={detail}
+                      run={runInline}
+                      onDirty={setPricingDirty}
+                    />
+                  )}
+                {(detail.detailKind || page) === "orders" && !portal && (
+                  <Identifiers key={detail.id} order={detail} run={runInline} />
+                )}
+              </TradeLanguage.Provider>
               <BusinessDetail
                 record={detail}
                 kind={detail.detailKind || page}
@@ -3928,7 +4075,57 @@ function Session({ end }: { end: () => void }) {
                 }
               />
             </div>
-            <div className="modal-actions">
+            {pricingDirty && (
+              <div className="modal-actions quote-pending">
+                <small role="status">
+                  {T(
+                    "核价修改尚未采用。请先核对并采用，或放弃修改后继续处理报价。",
+                    "Review and apply pricing, or discard the changes before editing or submitting this quote.",
+                  )}
+                </small>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => setPricingReset((n) => n + 1)}
+                >
+                  {T("放弃本次核价修改", "Discard pricing changes")}
+                </button>
+                <button
+                  type="button"
+                  className="btn primary"
+                  onClick={() => {
+                    const totals = document.getElementById(
+                      "quote-review-totals",
+                    );
+                    if (totals) {
+                      totals.closest("details")?.setAttribute("open", "");
+                      totals.focus();
+                      totals.scrollIntoView({ block: "center" });
+                    }
+                  }}
+                >
+                  {T("核对并采用", "Review pricing")}
+                </button>
+                {btn(T("关闭", "Close"), closeDetail)}
+              </div>
+            )}
+            <div
+              className="modal-actions"
+              hidden={pricingDirty}
+              inert={pricingDirty}
+            >
+              {!portal && (detail.detailKind || page) === "orders" && (
+                <button
+                  className="btn"
+                  onClick={() => {
+                    setEntry({ mode: "quick", order: detail });
+                    setDetail(null);
+                  }}
+                >
+                  {T("本单快速录入", "Quick entry for this order")}
+                </button>
+              )}
               {(detail.detailKind || page) === "quotes" &&
                 sales &&
                 detail.status === "draft" && (
@@ -4196,7 +4393,7 @@ function Session({ end }: { end: () => void }) {
                     </div>
                   </details>
                 )}
-              {btn(T("关闭", "Close"), () => setDetail(null))}
+              {btn(T("关闭", "Close"), closeDetail)}
             </div>
           </section>
         </div>

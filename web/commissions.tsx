@@ -27,8 +27,33 @@ export function Commissions({
       minimumFractionDigits: 2,
       maximumFractionDigits: 2,
     });
+  const name = (id: string) =>
+    data.tradeStaff?.find((s) => s.id === id)?.name || id;
+  const [search, setSearch] = useState("");
+  const [salesperson, setSalesperson] = useState("");
+  const [view, setView] = useState<"orders" | "payments">("orders");
+  const ids = Array.from(new Set<string>(rows.map((row) => row.salesperson)));
+  const exportIds = ids.filter((id) => selected.includes(id));
+  const needle = search.trim().toLocaleLowerCase();
+  const filtered = rows.filter(
+    (row) =>
+      (!salesperson || row.salesperson === salesperson) &&
+      [
+        row.pi,
+        row.po,
+        row.invoice,
+        row.id,
+        row.customerName,
+        row.customerNameEn,
+        name(row.salesperson),
+      ].some((value) =>
+        String(value || "")
+          .toLocaleLowerCase()
+          .includes(needle),
+      ),
+  );
   const totals = ["CNY", "USD"].map((currency) => {
-    const group = rows.filter((row) => row.currency === currency);
+    const group = filtered.filter((row) => row.currency === currency);
     const sum = (field: string) =>
       group.reduce((n, row) => n + Math.round(row[field] * 100), 0) / 100;
     return {
@@ -39,10 +64,21 @@ export function Commissions({
       overpaid: sum("overpaid"),
     };
   });
-  const pages = Math.max(1, Math.ceil(rows.length / 25)),
+  const payouts =
+    view === "payments"
+      ? filtered
+          .flatMap((row) =>
+            (row.payouts as Entry[]).map((payment) => ({ row, payment })),
+          )
+          .sort((a, b) =>
+            String(b.payment.date).localeCompare(String(a.payment.date)),
+          )
+      : [];
+  const count = view === "orders" ? filtered.length : payouts.length;
+  const pages = Math.max(1, Math.ceil(count / 25)),
     index = Math.min(page, pages - 1);
-  const name = (id: string) =>
-    data.tradeStaff?.find((s) => s.id === id)?.name || id;
+  const customer = (row: Entry) =>
+    T(row.customerName, row.customerNameEn || row.customerName) || row.customer;
   const classification = (row: Entry, category: string) => {
     const rate = rates[category];
     return {
@@ -119,7 +155,21 @@ export function Commissions({
           <legend>
             {T("选择要导出的销售", "Select salespeople to export")}
           </legend>
-          {Array.from(new Set(rows.map((r) => r.salesperson))).map((id) => (
+          <button
+            type="button"
+            className="btn"
+            onClick={() =>
+              setSelected(exportIds.length === ids.length ? [] : ids)
+            }
+          >
+            {exportIds.length === ids.length
+              ? T("清除选择", "Clear selection")
+              : T("全选", "Select all")}
+          </button>
+          <span aria-live="polite">
+            {T("已选", "Selected")} {exportIds.length} / {ids.length}
+          </span>
+          {ids.map((id) => (
             <label key={id}>
               <input
                 type="checkbox"
@@ -135,12 +185,12 @@ export function Commissions({
               {name(id)}{" "}
             </label>
           ))}
-          {selected.length > 0 && (
+          {exportIds.length > 0 && (
             <a
               className="btn"
               href={
                 "/api/v1/sales-report.xlsx?sales=" +
-                encodeURIComponent(selected.join(","))
+                encodeURIComponent(exportIds.join(","))
               }
             >
               {T("下载 Excel ", "Download Excel ")}
@@ -168,6 +218,132 @@ export function Commissions({
           save={(v) => run("commission-rates", v)}
         />
       )}
+      {rows.length > 0 && (
+        <>
+          <div
+            className="trade-views"
+            role="group"
+            aria-label={T("提成视图", "Commission view")}
+          >
+            <button
+              className="btn"
+              aria-pressed={view === "orders"}
+              onClick={() => {
+                setView("orders");
+                setPage(0);
+              }}
+            >
+              {T("订单明细", "Orders")}
+            </button>
+            <button
+              className="btn"
+              aria-pressed={view === "payments"}
+              onClick={() => {
+                setView("payments");
+                setPage(0);
+              }}
+            >
+              {T("发放记录", "Payout history")}
+            </button>
+          </div>
+          <div className="commission-tools">
+            <label>
+              {T("查找客户或单据", "Find customer or document")}
+              <input
+                type="search"
+                placeholder={T(
+                  "客户、PI、PO、发票号",
+                  "Customer, PI, PO or invoice",
+                )}
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(0);
+                }}
+              />
+            </label>
+            <label>
+              {T("销售人员", "Salesperson")}
+              <select
+                value={salesperson}
+                onChange={(e) => {
+                  setSalesperson(e.target.value);
+                  setPage(0);
+                }}
+              >
+                <option value="">{T("全部销售", "All salespeople")}</option>
+                {ids.map((id) => (
+                  <option value={id} key={id}>
+                    {name(id)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <span role="status">
+              {count}{" "}
+              {view === "orders"
+                ? T("笔订单", "orders")
+                : T("笔发放", "payments")}
+            </span>
+          </div>
+          {pages > 1 && (
+            <nav aria-label={T("提成分页", "Commission pages")}>
+              <button
+                className="btn"
+                disabled={index === 0}
+                onClick={() => {
+                  setPage(index - 1);
+                  setExpanded(null);
+                }}
+              >
+                {T("上一页", "Previous")}
+              </button>{" "}
+              {index + 1} / {pages}{" "}
+              <button
+                className="btn"
+                disabled={index + 1 >= pages}
+                onClick={() => {
+                  setPage(index + 1);
+                  setExpanded(null);
+                }}
+              >
+                {T("下一页", "Next")}
+              </button>
+            </nav>
+          )}
+
+          {count === 0 && (
+            <p className="trade-empty">
+              {view === "payments"
+                ? T("当前范围内没有发放记录。", "No payouts in this selection.")
+                : T("没有匹配的订单。", "No matching orders.")}
+            </p>
+          )}
+          {view === "payments" && count > 0 && (
+            <div className="payout-history">
+              {payouts
+                .slice(index * 25, (index + 1) * 25)
+                .map(({ row, payment }) => (
+                  <article key={payment.id}>
+                    <div>
+                      <strong>{customer(row)}</strong>
+                      <small>
+                        {name(row.salesperson)} · {row.pi || row.id}
+                      </small>
+                    </div>
+                    <div>
+                      {payment.date}
+                      <small>{payment.reference}</small>
+                    </div>
+                    <strong>
+                      {row.currency} {money(payment.amount)}
+                    </strong>
+                  </article>
+                ))}
+            </div>
+          )}
+        </>
+      )}
       {!rows.length && (
         <p className="trade-empty">
           {T(
@@ -176,16 +352,27 @@ export function Commissions({
           )}
         </p>
       )}
-      {rows.length > 0 && (
+      {view === "orders" && filtered.length > 0 && (
         <div className="commission-ledger">
-          {rows.slice(index * 25, (index + 1) * 25).map((r) => {
+          <div className="commission-columns" aria-hidden="true">
+            {[
+              T("客户 / 订单", "Customer / order"),
+              T("销售 / 业务编号", "Sales / references"),
+              T("订单 / 核实回款", "Order / receipts"),
+              T("已释放 / 已发放", "Released / paid"),
+              T("费率 / 当前可发", "Rate / payable"),
+              T("操作", "Action"),
+            ].map((h) => (
+              <strong key={h}>{h}</strong>
+            ))}
+          </div>
+          {filtered.slice(index * 25, (index + 1) * 25).map((r) => {
             const order = data.orders?.find((o) => o.id === r.id);
             return (
               <article className="commission-record" key={r.id}>
                 <div className="commission-line">
                   <div>
-                    <small>{T("销售 / 订单", "Sales / order")}</small>
-                    <strong>{name(r.salesperson)}</strong>
+                    <strong>{customer(r)}</strong>
                     {order ? (
                       <button
                         className="ledger-link"
@@ -198,18 +385,56 @@ export function Commissions({
                     )}
                   </div>
                   <div>
-                    <small>{T("核实回款", "Verified receipts")}</small>
-                    {r.currency} {money(r.collected)}
-                  </div>
-                  <div>
-                    <small>{T("费率", "Rate")}</small>
-                    {r.category ? r.rate + "%" : T("未设置", "Not set")}
-                  </div>
-                  <div>
-                    <small>{T("当前可发", "Payable now")}</small>
-                    <strong className="payable-value">
-                      {r.currency} {money(r.payable)}
+                    <strong>
+                      <span className="commission-mobile-label">
+                        {T("销售", "Sales")} ·{" "}
+                      </span>
+                      {name(r.salesperson)}
                     </strong>
+                    <small>PO · {r.po || "—"}</small>
+                    <small>
+                      {T("发票", "Invoice")} · {r.invoice || "—"}
+                    </small>
+                  </div>
+                  <div>
+                    <span>
+                      <span className="commission-mobile-label">
+                        {T("订单金额", "Order total")}{" "}
+                      </span>
+                      {r.currency} {money(r.orderTotal)}
+                    </span>
+                    <small>
+                      {T("核实回款", "Verified")} {money(r.collected)}
+                    </small>
+                  </div>
+                  <div className="commission-settled">
+                    <span>
+                      {r.currency} {money(r.earned)}
+                    </span>
+                    <small>
+                      {T("已发放", "Paid")} {money(r.paid)}
+                    </small>
+                  </div>
+                  <div>
+                    <small>
+                      {T("费率", "Rate")}{" "}
+                      {r.category
+                        ? (r.category === "custom"
+                            ? T("定制", "Custom")
+                            : T("普通", "Standard")) +
+                          " · " +
+                          r.rate +
+                          "%"
+                        : T("未设置", "Not set")}
+                    </small>
+                    <strong className="payable-value">
+                      {T("可发", "Payable")} {r.currency} {money(r.payable)}
+                    </strong>
+                    {r.overpaid > 0 && (
+                      <small className="ledger-warning">
+                        {T("待核对", "Excess")} {money(r.overpaid)}
+                      </small>
+                    )}
                   </div>
                   <button
                     className="btn"
@@ -325,31 +550,6 @@ export function Commissions({
             );
           })}
         </div>
-      )}
-      {pages > 1 && (
-        <nav aria-label={T("提成分页", "Commission pages")}>
-          <button
-            className="btn"
-            disabled={index === 0}
-            onClick={() => {
-              setPage(index - 1);
-              setExpanded(null);
-            }}
-          >
-            {T("上一页", "Previous")}
-          </button>{" "}
-          {index + 1} / {pages}{" "}
-          <button
-            className="btn"
-            disabled={index + 1 >= pages}
-            onClick={() => {
-              setPage(index + 1);
-              setExpanded(null);
-            }}
-          >
-            {T("下一页", "Next")}
-          </button>
-        </nav>
       )}
     </section>
   );

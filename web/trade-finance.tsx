@@ -21,13 +21,26 @@ export function Attachment({
 }) {
   const T = useTradeLanguage();
   const [error, setError] = useState<TradeError | null>(null);
+  const files: Entry[] =
+    row.attachments ?? (row.attachment ? [row.attachment] : []);
   return (
     <div>
-      {row.attachment && (
-        <a href={"/api/v1/trade/" + kind + "/" + row.id + "/file"}>
-          {row.attachment.name}
-        </a>
-      )}{" "}
+      {files.map((file) => (
+        <p key={file.id}>
+          <a
+            href={
+              "/api/v1/trade/" +
+              kind +
+              "/" +
+              row.id +
+              "/file?fileId=" +
+              encodeURIComponent(file.id)
+            }
+          >
+            {file.name}
+          </a>
+        </p>
+      ))}
       <label>
         {T("附 PDF", "Attach PDF")}{" "}
         <input
@@ -69,6 +82,132 @@ export function Attachment({
     </div>
   );
 }
+function chargeTotal(values: Entry, keys: string[]) {
+  if (!keys.some((k) => values[k] !== "" && values[k] !== undefined))
+    return Number(values.amount || 0);
+  return (
+    keys.reduce((sum, k) => sum + Math.round(Number(values[k] || 0) * 100), 0) /
+    100
+  );
+}
+
+type Balance = {
+  company: string;
+  currency: string;
+  billed: number;
+  applied: number;
+  sent: number;
+  unallocated: number;
+};
+function SupplierBalances({
+  bills,
+  transfers,
+  onSelect,
+}: {
+  bills: Entry[];
+  transfers: Entry[];
+  onSelect: (company: string, currency: string) => void;
+}) {
+  const T = useTradeLanguage();
+  const groups = new Map<string, Balance>();
+  const group = (r: Entry) => {
+    const key = JSON.stringify([r.company, r.currency]);
+    let g = groups.get(key);
+    if (!g) {
+      g = {
+        company: r.company,
+        currency: r.currency,
+        billed: 0,
+        applied: 0,
+        sent: 0,
+        unallocated: 0,
+      };
+      groups.set(key, g);
+    }
+    return g;
+  };
+  for (const b of bills) {
+    const g = group(b);
+    g.billed += Math.round(b.amount * 100);
+    g.applied += Math.round(b.paid * 100);
+  }
+  for (const r of transfers) {
+    const g = group(r);
+    g.sent += Math.round(r.amount * 100);
+    g.unallocated += Math.round(r.unallocated * 100);
+  }
+  if (!groups.size) return null;
+  return (
+    <section className="finance-balances">
+      <h2>{T("供应商往来余额", "Supplier balances")}</h2>
+      {[...groups.values()]
+        .sort(
+          (a, b) =>
+            a.company.localeCompare(b.company) ||
+            a.currency.localeCompare(b.currency),
+        )
+        .map((g) => (
+          <article key={JSON.stringify([g.company, g.currency])}>
+            <button
+              className="ledger-link"
+              onClick={() => onSelect(g.company, g.currency)}
+            >
+              {g.company} · {g.currency}
+            </button>
+            <dl>
+              {[
+                [T("账单总额", "Billed"), g.billed],
+                [T("已分配", "Applied"), g.applied],
+                [T("待付", "Outstanding"), g.billed - g.applied],
+                [T("已汇出", "Transferred"), g.sent],
+                [T("未分配", "Unallocated"), g.unallocated],
+              ].map(([name, n]) => (
+                <div key={name}>
+                  <dt>{name}</dt>
+                  <dd>{(Number(n) / 100).toFixed(2)}</dd>
+                </div>
+              ))}
+            </dl>
+          </article>
+        ))}
+    </section>
+  );
+}
+function OceanBalances({ freights }: { freights: Entry[] }) {
+  const T = useTradeLanguage();
+  if (!freights.length) return null;
+  return (
+    <section className="finance-balances">
+      <h2>{T("海运费余额", "Freight balances")}</h2>
+      {["CNY", "USD"].map((currency) => {
+        const rows = freights.filter((f) => f.currency === currency);
+        if (!rows.length) return null;
+        const total = rows.reduce(
+          (sum, r) => sum + Math.round(r.amount * 100),
+          0,
+        );
+        const paid = rows.reduce((sum, r) => sum + Math.round(r.paid * 100), 0);
+        return (
+          <article key={currency}>
+            <strong>{currency}</strong>
+            <dl>
+              {[
+                [T("费用合计", "Total charges"), total],
+                [T("已付", "Paid"), paid],
+                [T("待付", "Outstanding"), total - paid],
+              ].map(([label, n]) => (
+                <div key={label}>
+                  <dt>{label}</dt>
+                  <dd>{(Number(n) / 100).toFixed(2)}</dd>
+                </div>
+              ))}
+            </dl>
+          </article>
+        );
+      })}
+    </section>
+  );
+}
 export function Finance({
   ocean,
   target,
@@ -94,6 +233,10 @@ export function Finance({
   const searchField = React.useRef<HTMLInputElement>(null);
   const finance = !!access.finance;
   const [creating, setCreating] = useState(false);
+  const [account, setAccount] = useState<Pick<
+    Balance,
+    "company" | "currency"
+  > | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [prefill, setPrefill] = useState<Entry[]>([]);
   const curr: Field = {
@@ -128,9 +271,22 @@ export function Finance({
     bills = data.bills || [],
     freights = data.freights || [],
     old = freights.find((f) => f.id === freightId);
+  const staffName = (id: string) =>
+    data.tradeStaff?.find((s) => s.id === id)?.name || id;
+  const chargeLabels: Record<string, string> = {
+    freight: T("运费", "Freight"),
+    duty: T("关税", "Duty"),
+    inspection: T("查验费", "Inspection"),
+    port: T("港前费", "Pre-port charges"),
+  };
   const selectedBills = bills.filter(
     (b) => selectedIds.includes(b.id) && b.amount > b.paid,
   );
+  const suppliers = [
+    ...new Set<string>(
+      [...bills, ...(data.remittances || [])].map((r) => r.company),
+    ),
+  ].sort();
   const searchLabels: Record<string, string> = {
     bills: T("搜索供应商或发票号", "Search supplier or invoice"),
     remittances: T(
@@ -169,6 +325,8 @@ export function Finance({
   const needle = query.toLowerCase();
   const visibleRows = rows.filter(
     (r) =>
+      (!account ||
+        (r.company === account.company && r.currency === account.currency)) &&
       (!status || paymentState(r) === status) &&
       (!needle || JSON.stringify(r).toLowerCase().includes(needle)),
   );
@@ -186,20 +344,53 @@ export function Finance({
       blNo: T("提单号", "Bill of lading"),
       origin: T("起运港", "Origin port"),
       destination: T("目的港", "Destination port"),
-      container: T("柜型／柜号", "Container type / number"),
+      container: T("柜型／数量", "Container type / count"),
+      containerNumber: T("柜号", "Container numbers"),
+      invoice: T("货代发票号", "Forwarder invoice"),
+      notes: T("备注", "Notes"),
     }).map(([key, label]) => ({ key, label, optional: true })),
     { key: "etd", label: T("预计起运", "Estimated departure"), type: "date" },
     { key: "eta", label: T("预计到达", "Estimated arrival"), type: "date" },
     {
       key: "handler",
       label: T("负责人", "Assignee"),
-      choices: options(data.tradeStaff || []),
+      choices: options(
+        (data.tradeStaff || []).filter((s) => finance || s.id === user.id),
+      ),
     },
     curr,
-    amount,
+    ...Object.entries(chargeLabels).map(([key, label]) => ({
+      key,
+      label,
+      type: "number",
+      optional: true,
+    })),
+    ...(old && !old.charges ? [amount] : []),
   ];
   return (
     <section className="card trade-panel">
+      {ocean ? (
+        <OceanBalances freights={freights} />
+      ) : (
+        <SupplierBalances
+          bills={bills}
+          transfers={data.remittances || []}
+          onSelect={(company, currency) => {
+            setAccount({ company, currency });
+            setQuery("");
+            setStatus("");
+            setSelectedIds([]);
+          }}
+        />
+      )}
+      {account && (
+        <p>
+          {account.company} · {account.currency}{" "}
+          <button className="btn" onClick={() => setAccount(null)}>
+            {T("查看全部供应商", "Show all suppliers")}
+          </button>
+        </p>
+      )}
       {approvalError && <p role="alert">{errorText(approvalError, T)}</p>}
       <div
         className="trade-views"
@@ -243,7 +434,11 @@ export function Finance({
             <TradeForm
               title={T("供应商发票", "Supplier invoice")}
               fields={[
-                { key: "company", label: T("收款公司", "Payee company") },
+                {
+                  key: "company",
+                  label: T("收款公司", "Payee company"),
+                  suggestions: suppliers,
+                },
                 { key: "invoice", label: T("发票号", "Invoice number") },
                 {
                   key: "issued",
@@ -280,16 +475,42 @@ export function Finance({
                 title={T("航次与费用", "Voyage and charges")}
                 fields={freightFields.map((f) => ({
                   ...f,
-                  value: old?.[f.key] ?? (f.key === "handler" ? user.id : ""),
+                  value:
+                    (Object.hasOwn(chargeLabels, f.key)
+                      ? old?.charges?.[f.key]
+                      : old?.[f.key]) ?? (f.key === "handler" ? user.id : ""),
                 }))}
-                save={(v) =>
-                  run("freight-save", { ...v, id: freightId || undefined })
-                }
+                preview={(v) => (
+                  <p>
+                    {T("费用合计", "Total charge")} {v.currency}{" "}
+                    {chargeTotal(v, Object.keys(chargeLabels)).toFixed(2)}
+                  </p>
+                )}
+                save={(v) => {
+                  const itemized = Object.keys(chargeLabels).some(
+                    (k) => v[k] !== "",
+                  );
+                  return run("freight-save", {
+                    ...v,
+                    amount: itemized ? undefined : v.amount,
+                    id: freightId || undefined,
+                    charges:
+                      itemized || !old
+                        ? Object.fromEntries(
+                            Object.keys(chargeLabels).map((k) => [
+                              k,
+                              Number(v[k] || 0),
+                            ]),
+                          )
+                        : undefined,
+                  });
+                }}
               />
             </>
           )}
           {tab === "remittances" && (
             <Remittance
+              suppliers={suppliers}
               initial={prefill}
               bills={bills}
               common={common}
@@ -306,10 +527,18 @@ export function Finance({
                 {
                   key: "id",
                   label: T("海运费", "Ocean freight"),
-                  choices: options(
-                    freights.filter((f) => f.approvedBy && f.paid < f.amount),
-                    "workNo",
-                  ),
+                  choices: freights
+                    .filter((f) => f.approvedBy && f.paid < f.amount)
+                    .map((f) => [
+                      f.id,
+                      f.forwarder +
+                        " · " +
+                        f.workNo +
+                        " · " +
+                        f.currency +
+                        " " +
+                        (f.amount - f.paid).toFixed(2),
+                    ]),
                 },
                 ...common,
               ]}
@@ -348,7 +577,7 @@ export function Finance({
               "/api/v1/export/" +
               tab +
               "?" +
-              new URLSearchParams({ q: query, status }).toString()
+              new URLSearchParams({ q: query, status, ...account }).toString()
             }
           >
             {T("导出 CSV ", "Export CSV ")}
@@ -386,7 +615,7 @@ export function Finance({
       {visibleRows.length === 0 && (
         <div className="trade-empty">
           <p role="status">
-            {query || status
+            {query || status || account
               ? T("没有符合筛选条件的记录。", "No records match these filters.")
               : emptyLabels[tab]}
           </p>
@@ -440,13 +669,28 @@ export function Finance({
                   <strong>
                     {[
                       r.company || r.forwarder,
-                      r.invoice || r.workNo || r.reference,
+                      (tab === "freights" ? r.workNo : r.invoice) ||
+                        r.reference,
                     ]
                       .filter(Boolean)
                       .join(" · ")}
                   </strong>
                   {r.paid !== undefined ? (
                     <span className="ledger-facts">
+                      {tab === "freights" && (
+                        <>
+                          <span>
+                            {r.origin || "—"} → {r.destination || "—"}
+                          </span>
+                          <span>
+                            {T("起运", "ETD")} {r.etd} · {staffName(r.handler)}
+                          </span>
+                          <span>
+                            {T("总额", "Total")} {r.currency}{" "}
+                            {Number(r.amount).toFixed(2)}
+                          </span>
+                        </>
+                      )}
                       <span>
                         {tab === "bills"
                           ? T("到期日", "Due")
@@ -472,26 +716,130 @@ export function Finance({
                   ) : (
                     <span className="ledger-facts">
                       {r.date} · {r.currency} {Number(r.amount).toFixed(2)}
+                      {tab === "remittances" && (
+                        <>
+                          <span>
+                            {T("已分配", "Allocated")} {r.currency}{" "}
+                            {(r.amount - r.unallocated).toFixed(2)}
+                          </span>
+                          <b>
+                            {T("未分配", "Unallocated")} {r.currency}{" "}
+                            {Number(r.unallocated).toFixed(2)}
+                          </b>
+                        </>
+                      )}
                     </span>
                   )}
                 </span>
               </summary>
-              <p>
-                {r.id} · {T("金额", "Amount")} {r.currency}{" "}
-                {Number(r.amount).toFixed(2)} ·{" "}
-                {r.paid !== undefined
-                  ? T("未付 ", "Unpaid ") + (r.amount - r.paid).toFixed(2)
-                  : r.reference}{" "}
-                {r.due || r.eta} {r.approvedBy && T("已确认", "Approved")}
-              </p>
-              <p>
-                {[r.carrier, r.blNo, r.origin, r.destination, r.container]
-                  .filter(Boolean)
-                  .join(" · ")}{" "}
-                {r.allocations
-                  ?.map((a: Entry) => a.id + " " + a.amount)
-                  .join(" / ")}
-              </p>
+              {r.paid !== undefined && (
+                <p>
+                  {r.id} · {T("金额", "Amount")} {r.currency}{" "}
+                  {Number(r.amount).toFixed(2)} ·{" "}
+                  {r.paid !== undefined
+                    ? T("未付 ", "Unpaid ") + (r.amount - r.paid).toFixed(2)
+                    : r.reference}{" "}
+                  {r.due || r.eta} {r.approvedBy && T("已确认", "Approved")}
+                </p>
+              )}
+              {!!r.allocations?.length && (
+                <section className="finance-allocations">
+                  <h3>
+                    {ocean
+                      ? T("付款对应工作号", "Freight job paid")
+                      : T("发票分摊明细", "Invoice allocations")}
+                  </h3>
+                  <dl>
+                    {r.allocations.map((a: Entry, index: number) => {
+                      const linked = (ocean ? freights : bills).find(
+                        (doc) => doc.id === a.id,
+                      );
+                      return (
+                        <div key={a.id + "/" + index}>
+                          <dt>
+                            {(ocean ? linked?.workNo : linked?.invoice) || a.id}
+                          </dt>
+                          <dd>
+                            {r.currency} {Number(a.amount).toFixed(2)}
+                          </dd>
+                        </div>
+                      );
+                    })}
+                  </dl>
+                </section>
+              )}
+              {tab === "remittances" &&
+                r.unallocated > 0 &&
+                (bills.some(
+                  (b) =>
+                    b.company === r.company &&
+                    b.currency === r.currency &&
+                    b.paid < b.amount,
+                ) ? (
+                  <details>
+                    <summary>
+                      {T("分摊剩余汇款", "Allocate remaining transfer")}
+                    </summary>
+                    <Remittance
+                      key={r.id + "/" + r.unallocated}
+                      transfer={r}
+                      initial={[]}
+                      bills={bills}
+                      common={common}
+                      run={run}
+                    />
+                  </details>
+                ) : (
+                  <p>
+                    {T(
+                      "该供应商当前没有此币种的待付账单。新增账单后可继续分摊。",
+                      "This supplier has no outstanding bills in this currency. You can allocate the balance when an invoice arrives.",
+                    )}
+                  </p>
+                ))}
+              {tab === "freights" && (
+                <dl className="finance-detail-grid">
+                  {[
+                    [
+                      T("船公司 / 提单", "Carrier / B/L"),
+                      [r.carrier, r.blNo].filter(Boolean).join(" · "),
+                    ],
+                    [
+                      T("航线", "Route"),
+                      [r.origin, r.destination].filter(Boolean).join(" → "),
+                    ],
+                    [T("起运 / 到港", "ETD / ETA"), r.etd + " → " + r.eta],
+                    [T("负责人", "Assignee"), staffName(r.handler)],
+                    [
+                      T("柜型 / 柜号", "Container / number"),
+                      [r.container, r.containerNumber]
+                        .filter(Boolean)
+                        .join(" · "),
+                    ],
+                    [T("货代发票号", "Forwarder invoice"), r.invoice],
+                    [T("备注", "Notes"), r.notes],
+                    ...(r.charges
+                      ? Object.entries(chargeLabels).map(([k, v]) => [
+                          v,
+                          r.currency + " " + Number(r.charges[k]).toFixed(2),
+                        ])
+                      : [
+                          [
+                            T(
+                              "历史总价（未拆分）",
+                              "Historical unitemized total",
+                            ),
+                            r.currency + " " + Number(r.amount).toFixed(2),
+                          ],
+                        ]),
+                  ].map(([label, value]) => (
+                    <div key={label}>
+                      <dt>{label}</dt>
+                      <dd>{value || "—"}</dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
               {tab === "freights" && !r.approvedBy && user.role === "owner" && (
                 <div className="trade-preview">
                   <dl className="trade-decision">
@@ -519,13 +867,7 @@ export function Finance({
                     onClick={() =>
                       run("freight-approve", {
                         id: r.id,
-                        expected: {
-                          forwarder: r.forwarder,
-                          workNo: r.workNo,
-                          currency: r.currency,
-                          amount: r.amount,
-                          at: r.at,
-                        },
+                        expected: r,
                       })
                         .then(() => setApprovalError(null))
                         .catch(setApprovalError)
@@ -574,24 +916,30 @@ export function Finance({
   );
 }
 function Remittance({
+  suppliers,
   initial,
+  transfer,
   bills,
   common,
   run,
 }: {
   bills: Entry[];
   initial: Entry[];
+  transfer?: Entry;
+  suppliers?: string[];
   common: Field[];
   run: Execute;
 }) {
   const T = useTradeLanguage();
-  const [rowCount, setRowCount] = useState(initial.length || 1);
+  const [rowCount, setRowCount] = useState(
+    initial.length || (transfer ? 1 : 0),
+  );
+  const [operationKey] = useState(() => crypto.randomUUID());
   const [scope, setScope] = useState({
-    company: initial[0]?.company || "",
-    currency: initial[0]?.currency || "",
+    company: transfer?.company || initial[0]?.company || "",
+    currency: transfer?.currency || initial[0]?.currency || "",
   });
   const unpaid = bills.filter((b) => b.paid < b.amount);
-  const companies = [...new Set<string>(unpaid.map((b) => b.company))].sort();
   const eligible = unpaid.filter(
     (b) => b.company === scope.company && b.currency === scope.currency,
   );
@@ -600,7 +948,11 @@ function Remittance({
     (Math.round(b.amount * 100) - Math.round(b.paid * 100)) / 100;
   return (
     <TradeForm
-      title={T("对外汇款", "Outgoing remittance")}
+      title={
+        transfer
+          ? T("分摊剩余汇款", "Allocate remaining transfer")
+          : T("对外汇款", "Outgoing remittance")
+      }
       validate={(v) => {
         const issue = (field: string, zh: string, en: string) =>
           Object.assign(new Error(zh), { field, english: en });
@@ -638,7 +990,8 @@ function Remittance({
               "The allocation exceeds this bill’s outstanding balance.",
             );
           allocated += Math.round(amount * 100);
-          if (v.amount && allocated > Math.round(Number(v.amount) * 100))
+          const limit = transfer?.unallocated ?? v.amount;
+          if (limit && allocated > Math.round(Number(limit) * 100))
             return issue(
               "part" + i,
               "此行使分摊合计超过汇款金额。",
@@ -651,7 +1004,7 @@ function Remittance({
         if (name !== "company" && name !== "currency") return;
         const values = new FormData(form);
         setScope({
-          company: String(values.get("company") || ""),
+          company: String(values.get("company") || "").trim(),
           currency: String(values.get("currency") || ""),
         });
         for (const i of rows) {
@@ -660,26 +1013,30 @@ function Remittance({
         }
       }}
       fields={[
-        {
-          key: "company",
-          label: T("收款公司", "Payee company"),
-          value: initial[0]?.company,
-          choices: companies.map((c) => [c, c] as [string, string]),
-        },
-        ...common.map((f) => ({
-          ...f,
-          value:
-            f.key === "currency"
-              ? initial[0]?.currency
-              : f.key === "amount" && initial.length
-                ? (
-                    initial.reduce(
-                      (n, b) => n + Math.round(balance(b) * 100),
-                      0,
-                    ) / 100
-                  ).toFixed(2)
-                : undefined,
-        })),
+        ...(transfer
+          ? []
+          : [
+              {
+                key: "company",
+                label: T("收款公司", "Payee company"),
+                value: initial[0]?.company,
+                suggestions: suppliers,
+              },
+              ...common.map((f) => ({
+                ...f,
+                value:
+                  f.key === "currency"
+                    ? initial[0]?.currency
+                    : f.key === "amount" && initial.length
+                      ? (
+                          initial.reduce(
+                            (n, b) => n + Math.round(balance(b) * 100),
+                            0,
+                          ) / 100
+                        ).toFixed(2)
+                      : undefined,
+              })),
+            ]),
         ...rows.flatMap((i): Field[] => [
           {
             key: "bill" + i,
@@ -723,14 +1080,15 @@ function Remittance({
           (n, i) => n + Math.round(Number(v["part" + i] || 0) * 100),
           0,
         );
-        const remaining = Math.round(Number(v.amount) * 100) - allocated;
+        const available = transfer?.unallocated ?? v.amount;
+        const remaining = Math.round(Number(available) * 100) - allocated;
         return (
           <div className="trade-preview" aria-live="polite">
             {!unpaid.length ? (
               <p>
                 {T(
-                  "当前没有可分摊的待付账单。",
-                  "There are no outstanding bills to allocate.",
+                  "当前没有待付账单。汇款可先登记为未分配款。",
+                  "No outstanding bills. You can record a transfer before its invoice arrives.",
                 )}
               </p>
             ) : !scope.company || !scope.currency ? (
@@ -750,7 +1108,7 @@ function Remittance({
                 </p>
               )
             )}
-            {scope.currency && v.amount && (
+            {scope.currency && available && (
               <dl className="trade-decision">
                 <div className="trade-decision-primary">
                   <dt>{T("未分配", "Unallocated")}</dt>
@@ -769,15 +1127,16 @@ function Remittance({
           </div>
         );
       }}
-      save={(v) =>
-        run("remittance-create", {
+      save={(v) => {
+        return run(transfer ? "remittance-allocate" : "remittance-create", {
           ...v,
+          ...(transfer ? { id: transfer.id, key: operationKey } : {}),
           allocations: rows.map((i) => ({
             id: v["bill" + i],
             amount: v["part" + i],
           })),
-        })
-      }
+        });
+      }}
     >
       <button
         type="button"
@@ -787,7 +1146,7 @@ function Remittance({
       >
         {T("添加分摊行", "Add allocation")}
       </button>
-      {rowCount > 1 && (
+      {rowCount > (transfer ? 1 : 0) && (
         <button
           type="button"
           className="btn"
@@ -797,60 +1156,5 @@ function Remittance({
         </button>
       )}
     </TradeForm>
-  );
-}
-export function Grants({
-  data,
-  run,
-}: {
-  data: Record<string, Entry[]>;
-  run: Execute;
-}) {
-  const T = useTradeLanguage();
-  const [id, setId] = useState("");
-  const g = (data.tradeGrants || []).find((r) => r.id === id);
-  return (
-    <details className="card trade-panel">
-      <summary>
-        {T("财务与货代授权", "Finance and freight permissions")}
-      </summary>
-      <select
-        aria-label={T("内部账号", "Staff account")}
-        value={id}
-        onChange={(e) => setId(e.target.value)}
-      >
-        <option value="">{T("选择账号", "Select an account")}</option>
-        {(data.users || [])
-          .filter((u) => u.active && ["sales", "manager"].includes(u.role))
-          .map((u) => (
-            <option key={u.id} value={u.id}>
-              {u.name}
-            </option>
-          ))}
-      </select>
-      {id && (
-        <TradeForm
-          key={id}
-          title={T("业务授权", "Business permissions")}
-          fields={["finance", "freight"].map((k): Field => ({
-            key: k,
-            label:
-              k === "finance" ? T("财务", "Finance") : T("货代", "Forwarder"),
-            choices: [
-              ["yes", T("允许", "Allow")],
-              ["no", T("关闭", "Off")],
-            ],
-            value: g?.[k] ? "yes" : "no",
-          }))}
-          save={(v) =>
-            run("trade-grant", {
-              id,
-              finance: v.finance === "yes",
-              freight: v.freight === "yes",
-            })
-          }
-        />
-      )}
-    </details>
   );
 }

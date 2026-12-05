@@ -14,6 +14,7 @@ import {
   quotedUnitsPerCarton,
   convertedLinePrice,
   pricedQuotationTotal,
+  pricingBasis,
   blankQuoteLine,
   quoteDefaults,
   type QuoteSettings,
@@ -133,6 +134,8 @@ export function sanitize(value: any, u: User): any {
         "costHistory",
         "costReason",
         "containerPricing",
+        "containerPricingHead",
+        "containerPricingStamp",
       ].includes(k) &&
       u.role !== "owner"
     )
@@ -345,6 +348,7 @@ export async function action(
       case "trade-grant":
       case "bill-create":
       case "remittance-create":
+      case "remittance-allocate":
       case "freight-save":
       case "freight-pay":
       case "freight-approve":
@@ -619,6 +623,12 @@ export async function action(
       case "order-identifiers": {
         allow(u, salesRoles);
         const order = await scoped(db, u, "orders", text.parse(b.id));
+        if (
+          b.expected &&
+          ((order.poNumber || "") !== b.expected.poNumber ||
+            (order.invoiceNumber || "") !== b.expected.invoiceNumber)
+        )
+          fail("订单编号已更新，请刷新后重新核对");
         out = await db.put("orders", {
           ...order,
           piNumber: order.piNumber || "PI-" + order.id,
@@ -631,57 +641,94 @@ export async function action(
         allow(u, ["owner"]);
         const q = await required(db, "quotes", text.parse(b.id));
         if (q.status !== "draft") fail("请选择可编辑的报价草稿");
-        const item = q.items.find((i: any) => i.product === b.product);
-        if (!item) fail("报价行不存在");
         const settings = Object.fromEntries(
           Object.keys(quoteDefaults).map((k) => [
             k,
             z.string().max(32).parse(b.settings?.[k]),
           ]),
         ) as QuoteSettings;
-        const input = Object.fromEntries(
-          Object.keys(blankQuoteLine).map((k) => [
-            k,
-            z.string().max(500).parse(b.line?.[k]),
-          ]),
-        ) as typeof blankQuoteLine;
-        const line = {
-          ...input,
-          product: item.name,
-          code: item.sku,
-          specs: item.spec,
-          id: 0,
-        };
-        z.enum(["USD", "CNY"]).parse(line.currency);
         const margin = z.string().max(32).parse(b.margin);
-        const price = calculateQuoteLine(line, settings, margin);
-        if (!price)
-          throw new BadRequestException("请核对箱规、箱数、费用及利润");
-        const packing = quotedUnitsPerCarton(item.unit, Number(line.packing));
-        if (!packing || Number(line.quantity) * packing !== item.qty)
-          fail("箱数乘计价单位数须等于本行数量");
         const usdRate =
           q.currency === "USD"
             ? 1
-            : z.number().positive().finite().parse(b.usdRate);
-        const { unitPrice } = convertedLinePrice(
-          price.customerUnit,
-          usdRate,
-          packing,
-          item.qty,
-        );
-        if (
-          b.expected &&
-          (b.expected.price !== item.price ||
-            b.expected.qty !== item.qty ||
-            b.expected.currency !== q.currency ||
-            b.expected.unit !== item.unit)
-        )
-          fail("报价行已更新，请刷新后重新核对");
-        amount.parse(unitPrice);
-        const items = q.items.map((i: any) =>
-          i.product === item.product ? { ...i, price: unitPrice } : i,
-        );
+            : z.number().finite().positive().parse(b.usdRate);
+        const batch = Array.isArray(b.lines);
+        const sources = batch
+          ? z
+              .array(
+                z.object({
+                  product: text,
+                  line: z.record(z.string(), z.unknown()),
+                }),
+              )
+              .min(1)
+              .max(100)
+              .parse(b.lines)
+          : [b];
+        const snapshots = { ...q.containerPricing };
+        if (batch) {
+          if (b.basis !== pricingBasis(q))
+            fail("报价行已更新，请刷新后重新核对");
+          const selected = new Set(sources.map((r: any) => r.product));
+          if (
+            selected.size !== sources.length ||
+            Object.keys(snapshots).some((id) => !selected.has(id))
+          )
+            fail("请核对全部已核价商品");
+        } else if (
+          q.containerPricingHead &&
+          (margin !== q.containerPricingHead.margin ||
+            usdRate !== q.containerPricingHead.usdRate ||
+            Object.keys(quoteDefaults).some(
+              (k) =>
+                settings[k as keyof QuoteSettings] !==
+                q.containerPricingHead.settings[k],
+            ))
+        ) {
+          fail("请从整单核价更新共享参数");
+        }
+        const items = q.items.map((i: any) => ({ ...i }));
+        for (const source of sources) {
+          const item = items.find((i: any) => i.product === source.product);
+          if (!item) fail("报价行不存在");
+          const input = Object.fromEntries(
+            Object.keys(blankQuoteLine).map((k) => [
+              k,
+              z.string().max(500).parse(source.line?.[k]),
+            ]),
+          ) as typeof blankQuoteLine;
+          const line = {
+            ...input,
+            product: item.name,
+            code: item.sku,
+            specs: item.spec,
+            id: 0,
+          };
+          z.enum(["USD", "CNY"]).parse(line.currency);
+          const price = calculateQuoteLine(line, settings, margin);
+          if (!price)
+            throw new BadRequestException("请核对箱规、箱数、费用及利润");
+          const packing = quotedUnitsPerCarton(item.unit, Number(line.packing));
+          if (!packing || Number(line.quantity) * packing !== item.qty)
+            fail("箱数乘计价单位数须等于本行数量");
+          const { unitPrice } = convertedLinePrice(
+            price.customerUnit,
+            usdRate,
+            packing,
+            item.qty,
+          );
+          if (
+            source.expected &&
+            (source.expected.price !== item.price ||
+              source.expected.qty !== item.qty ||
+              source.expected.currency !== q.currency ||
+              source.expected.unit !== item.unit)
+          )
+            fail("报价行已更新，请刷新后重新核对");
+          amount.parse(unitPrice);
+          item.price = unitPrice;
+          snapshots[item.product] = { settings, line, margin, price, usdRate };
+        }
         const total = pricedQuotationTotal(
           items,
           q.freight || 0,
@@ -693,10 +740,11 @@ export async function action(
           ...q,
           items,
           total,
-          containerPricing: {
-            ...q.containerPricing,
-            [item.product]: { settings, line, margin, price, usdRate },
-          },
+          containerPricing: snapshots,
+          containerPricingStamp: uid("PRC"),
+          ...(batch
+            ? { containerPricingHead: { settings, margin, usdRate } }
+            : {}),
         });
         break;
       }
@@ -814,6 +862,10 @@ export async function action(
         out = await db.put("quotes", {
           ...previous,
           ...v,
+          containerPricingHead:
+            (previous || revision)?.currency === v.currency
+              ? (previous || revision)?.containerPricingHead
+              : undefined,
           containerPricing: Object.fromEntries(
             Object.entries(
               (previous || revision)?.containerPricing || {},
@@ -826,6 +878,7 @@ export async function action(
                 items.some(
                   (i) =>
                     i.product === key &&
+                    i.unit === old.unit &&
                     i.qty === old.qty &&
                     i.price === old.price,
                 )

@@ -155,6 +155,13 @@ test("assigned tasks enforce private and team visibility, file scope, due dates 
     name: "fixture.pdf",
     content: await validPdf(),
   });
+  await act("owner", "task-save", {
+    ...input,
+    id: t.id,
+    title: "Revised follow-up",
+    assignee: users.sales.id,
+    status: "in_progress",
+  });
   for (const [name, status] of [
     ["sales", 200],
     ["sales2", 403],
@@ -2079,6 +2086,204 @@ test("supplier allocation, freight approval, private documents and concurrent ba
     freight: false,
   });
 });
+test("supplier prepayments, later allocation, itemized freight and independent evidence", async () => {
+  const company = "Fixture prepayment supplier";
+  const base = {
+    company,
+    currency: "USD",
+    date: "2026-12-05",
+    reference: "ADV-690",
+    amount: 175,
+    allocations: [],
+  };
+  const remittance = await act("owner", "remittance-create", base);
+  assert.equal(remittance.unallocated, 175);
+  async function invoice(invoice, amount, currency = "USD") {
+    return act("owner", "bill-create", {
+      company,
+      currency,
+      invoice,
+      amount,
+      issued: base.date,
+      due: base.date,
+    });
+  }
+  const a = await invoice("ADV-A", 100),
+    b = await invoice("ADV-B", 50),
+    wrong = await invoice("ADV-CNY", 30, "CNY");
+  const requestAllocation = {
+    id: remittance.id,
+    key: "ALLOC-SPLIT-690",
+    allocations: [
+      { id: a.id, amount: 100 },
+      { id: b.id, amount: 50 },
+    ],
+  };
+  await act("sales", "remittance-allocate", requestAllocation, 403);
+  await act(
+    "owner",
+    "remittance-allocate",
+    {
+      ...requestAllocation,
+      allocations: [
+        { id: a.id, amount: 100 },
+        { id: wrong.id, amount: 30 },
+      ],
+    },
+    400,
+  );
+  assert.equal((await request("owner", "detail/bills/" + a.id)).paid, 0);
+  for (const r of await Promise.all(
+    [1, 2].map(() => act("owner", "remittance-allocate", requestAllocation)),
+  ))
+    assert.equal(r.unallocated, 25);
+  await act(
+    "owner",
+    "remittance-allocate",
+    { ...requestAllocation, allocations: [{ id: b.id, amount: 1 }] },
+    400,
+  );
+  const other = await invoice("ADV-D", 30);
+  const race = await Promise.allSettled(
+    ["first", "second"].map((key) =>
+      act("owner", "remittance-allocate", {
+        id: remittance.id,
+        key,
+        allocations: [{ id: other.id, amount: 20 }],
+      }),
+    ),
+  );
+  assert.equal(race.filter((r) => r.status === "fulfilled").length, 1);
+  assert.equal(
+    (await request("owner", "detail/remittances/" + remittance.id)).unallocated,
+    5,
+  );
+  assert.equal((await request("owner", "detail/bills/" + other.id)).paid, 20);
+  const oldBill = await invoice("ADV-EXISTING", 100);
+  const original = {
+    ...base,
+    reference: "PART-LEGACY-690",
+    amount: 70,
+    allocations: [{ id: oldBill.id, amount: 10 }],
+  };
+  const oldTransfer = await act("owner", "remittance-create", original);
+  const sameInvoice = {
+    id: oldTransfer.id,
+    key: "SUPPLEMENT-690",
+    allocations: [{ id: oldBill.id, amount: 30 }],
+  };
+  const supplemented = await act("owner", "remittance-allocate", sameInvoice);
+  assert.equal(supplemented.unallocated, 30);
+  assert.equal(
+    (await act("owner", "remittance-create", original)).id,
+    oldTransfer.id,
+  );
+  const secondWire = {
+    ...base,
+    reference: "PART-LEGACY-690-B",
+    amount: 60,
+    allocations: [{ id: oldBill.id, amount: 60 }],
+  };
+  await act("owner", "remittance-create", secondWire);
+  assert.equal(
+    (await request("owner", "detail/bills/" + oldBill.id)).paid,
+    100,
+  );
+  await act(
+    "owner",
+    "remittance-allocate",
+    {
+      ...sameInvoice,
+      key: "EXCESS-690",
+      allocations: [{ id: oldBill.id, amount: 1 }],
+    },
+    400,
+  );
+  const one = await validPdf(),
+    twoDoc = await PDFDocument.create();
+  twoDoc.addPage();
+  twoDoc.addPage();
+  const two = Buffer.from(await twoDoc.save()).toString("base64");
+  const upload = (name, content) =>
+    act("owner", "trade-file", {
+      kind: "remittances",
+      id: remittance.id,
+      name,
+      content,
+    });
+  const first = await upload("first.pdf", one);
+  // Migrate an existing single-file record lazily when the second file is uploaded.
+  await client.query(
+    "UPDATE records SET data=data-'attachments' WHERE kind=$1 AND id=$2",
+    ["remittances", remittance.id],
+  );
+  const defaultDownload = () =>
+    fetch(url + "trade/remittances/" + remittance.id + "/file", {
+      headers: { Cookie: users.owner.cookie },
+    });
+  assert.equal(
+    Buffer.from(await (await defaultDownload()).arrayBuffer()).toString(
+      "base64",
+    ),
+    one,
+  );
+  const second = await upload("second.pdf", two);
+  assert.equal(second.attachments.length, 2);
+  assert.notEqual(second.attachment.id, first.attachment.id);
+  assert.equal(
+    Buffer.from(await (await defaultDownload()).arrayBuffer()).toString(
+      "base64",
+    ),
+    two,
+  );
+  for (const [file, bytes] of [
+    [first.attachment, one],
+    [second.attachment, two],
+  ]) {
+    const path =
+      "trade/remittances/" + remittance.id + "/file?fileId=" + file.id;
+    const response = await fetch(url + path, {
+      headers: { Cookie: users.owner.cookie },
+    });
+    assert.equal(response.status, 200);
+    assert.equal(
+      Buffer.from(await response.arrayBuffer()).toString("base64"),
+      bytes,
+    );
+    await request("sales", path, undefined, 403);
+  }
+  await request(
+    "owner",
+    "trade/bills/" + a.id + "/file?fileId=" + first.attachment.id,
+    undefined,
+    404,
+  );
+  const freight = {
+    handler: users.owner.id,
+    forwarder: "Fixture forwarder",
+    workNo: "F-690",
+    etd: base.date,
+    eta: base.date,
+    currency: "USD",
+    charges: { freight: 120, duty: 20, inspection: 5, port: 15 },
+  };
+  const f = await act("owner", "freight-save", freight);
+  assert.equal(f.amount, 160);
+  await act(
+    "owner",
+    "freight-save",
+    { ...freight, id: f.id, amount: 170 },
+    400,
+  );
+  await act(
+    "owner",
+    "freight-approve",
+    { id: f.id, expected: { ...f, etd: "2020-12-05" } },
+    400,
+  );
+  await act("owner", "freight-approve", { id: f.id, expected: f });
+  await act("owner", "freight-save", { ...freight, id: f.id }, 400);
+});
 test("container costing through verified receipts, staged commission and sales workbook", async () => {
   await act("owner", "product-listing", { id: "P-001", listed: true });
   const q = await act("sales", "quote-save", {
@@ -2293,4 +2498,65 @@ test("container costing through verified receipts, staged commission and sales w
   );
   assert.equal(findRows("CNY 提成")[0][9], 72);
   assert.equal(findRows("CNY 提成付款")[0][5], 72);
+});
+test("shared quotation pricing updates both products atomically and rejects stale or incomplete selections", async () => {
+  const { pricingBasis, blankQuoteLine, quoteDefaults } =
+    await import("../dist/server/container-pricing.js");
+  for (const id of ["P-001", "P-002"])
+    await act("owner", "product-listing", { id, listed: true });
+  const q = await act("owner", "quote-save", {
+    customer: "C-001",
+    currency: "CNY",
+    items: ["P-001", "P-002"].map((product) => ({
+      product,
+      qty: 1000,
+      price: 20,
+    })),
+    depositPct: 30,
+    valid: "2099-01-01",
+    eta: "2099-02-01",
+  });
+  const settings = Object.fromEntries(
+    Object.keys(quoteDefaults).map((k) => [k, "0"]),
+  );
+  Object.assign(settings, { capacity: "60", freight: "60" });
+  const input = {
+    id: q.id,
+    settings,
+    usdRate: 7,
+    margin: "",
+    basis: pricingBasis(q),
+    lines: q.items.map((i) => ({
+      product: i.product,
+      line: {
+        ...blankQuoteLine,
+        length: "50",
+        width: "50",
+        height: "30",
+        packing: "1",
+        quantity: "1000",
+        supplierPrice: "10",
+      },
+    })),
+  };
+  const stored = await act("owner", "container-apply", input);
+  assert.equal(stored.total, 141120);
+  assert.equal(stored.containerPricingHead.settings.freight, "60");
+  for (const i of stored.items)
+    assert.equal(stored.containerPricing[i.product].price.customerUnit, 10.08);
+  assert.equal(
+    (await act("owner", "container-apply", input, 400)).code,
+    "quote_changed",
+  );
+  await act(
+    "owner",
+    "container-apply",
+    { ...input, basis: pricingBasis(stored), lines: input.lines.slice(0, 1) },
+    400,
+  );
+  assert.equal((await request("owner", "detail/quotes/" + q.id)).total, 141120);
+  assert.equal(
+    (await request("sales", "detail/quotes/" + q.id)).containerPricingHead,
+    undefined,
+  );
 });

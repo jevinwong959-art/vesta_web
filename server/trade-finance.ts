@@ -5,6 +5,7 @@ import {
 } from "@nestjs/common";
 import { z } from "zod";
 import { PDFDocument } from "pdf-lib";
+import { isDeepStrictEqual } from "node:util";
 import { Store, uid, type RecordData } from "./db";
 import { User, allow } from "./auth";
 import { TradeFieldError } from "./trade-errors";
@@ -14,6 +15,7 @@ export const memo = z.string().trim().max(1000).default("");
 export const date = z.iso.date();
 export const currency = z.enum(["USD", "CNY"]);
 export const payment = z.coerce.number().positive().max(1e8).multipleOf(0.01);
+const charge = z.coerce.number().nonnegative().max(1e8).multipleOf(0.01);
 export const cents = (n: number) => Math.round(n * 100);
 export function reject(message: string): never {
   throw new BadRequestException(message);
@@ -51,18 +53,27 @@ export async function privateFile(
   kind: string,
   id: string,
   body?: any,
+  fileId?: string,
 ) {
   const row = (await financeRows(db, u, kind)).find((r) => r.id === id);
   if (!row) throw new ForbiddenException();
-  return attachedFile(db, kind, row, body);
+  return attachedFile(db, kind, row, body, fileId);
 }
 export async function attachedFile(
   db: Store,
   kind: string,
   row: RecordData,
   body?: any,
+  fileId?: string,
 ) {
-  if (!body) return must(db, "tradeFiles", row.attachment?.id);
+  const files = row.attachments ?? (row.attachment ? [row.attachment] : []);
+  if (!body) {
+    const file = fileId
+      ? files.find((f: RecordData) => f.id === fileId)
+      : files.at(-1);
+    if (!file) throw new NotFoundException();
+    return { ...(await must(db, "tradeFiles", file.id)), name: file.name };
+  }
   const name = label.parse(body.name),
     content = z
       .string()
@@ -80,9 +91,14 @@ export async function attachedFile(
   } catch {
     reject("PDF 无效");
   }
-  const id = row.attachment?.id || uid("ATT");
+  const id = uid("ATT");
   await db.put("tradeFiles", { id, content });
-  return db.put(kind, { ...row, attachment: { id, name } });
+  const attachment = { id, name };
+  return db.put(kind, {
+    ...row,
+    attachment,
+    attachments: [...files, attachment],
+  });
 }
 export async function financeAction(
   db: Store,
@@ -140,6 +156,7 @@ export async function financeAction(
     return db.put("bills", { id: uid("BILL"), ...data, paid: 0, by, at });
   }
   if (action === "freight-save") {
+    const old = b.id ? await must(db, "freights", b.id) : undefined;
     const data = z
       .object({
         forwarder: label,
@@ -153,11 +170,36 @@ export async function financeAction(
         container: memo,
         handler: label,
         currency,
-        amount: payment,
+        amount: payment.optional(),
+        charges: z
+          .object({
+            freight: charge,
+            duty: charge,
+            inspection: charge,
+            port: charge,
+          })
+          .optional(),
+        containerNumber: memo,
+        invoice: memo,
+        notes: memo,
       })
-      .parse(b);
+      .parse({ ...old, ...b, amount: b.amount });
     if (data.eta < data.etd) reject("到达日期早于起运日期");
-    const old = b.id ? await must(db, "freights", b.id) : undefined;
+    const chargeTotal =
+      data.charges &&
+      payment.parse(
+        Object.values(data.charges).reduce(
+          (sum, value) => sum + cents(value),
+          0,
+        ) / 100,
+      );
+    const amount = payment.parse(chargeTotal ?? data.amount);
+    if (
+      chargeTotal !== undefined &&
+      data.amount !== undefined &&
+      data.amount !== chargeTotal
+    )
+      reject("费用合计与分项不符 / Total does not match charges");
     if (
       !access.finance &&
       ((old && old.handler !== u.id) || data.handler !== u.id)
@@ -185,6 +227,8 @@ export async function financeAction(
     return db.put("freights", {
       ...old,
       ...data,
+      amount,
+      charges: data.charges,
       id: old?.id || uid("FRT"),
       paid: 0,
       by: old?.by || by,
@@ -196,32 +240,64 @@ export async function financeAction(
     const f = await must(db, "freights", b.id);
     if (
       b.expected &&
-      ["forwarder", "workNo", "amount", "currency", "at"].some(
+      (["forwarder", "workNo", "amount", "currency", "at"].some(
         (k) => b.expected[k] !== f[k],
-      )
+      ) ||
+        [
+          "etd",
+          "eta",
+          "origin",
+          "destination",
+          "blNo",
+          "container",
+          "containerNumber",
+          "invoice",
+          "notes",
+          "carrier",
+          "handler",
+          "charges",
+        ].some(
+          (k) => k in b.expected && !isDeepStrictEqual(b.expected[k], f[k]),
+        ))
     )
       reject("海运费用已更新，请刷新后重新核对");
     return f.approvedBy
       ? f
       : db.put("freights", { ...f, approvedBy: by, approvedAt: at });
   }
+  const isAllocation = action === "remittance-allocate";
+  const transfer = isAllocation
+    ? await must(db, "remittances", b.id)
+    : undefined;
   const common = z
     .object({ reference: label, date, currency, amount: payment })
-    .parse(b);
+    .parse(transfer || b);
   const ocean = action === "freight-pay",
     kind = ocean ? "freightPayments" : "remittances";
   const allocations = ocean
     ? [{ id: label.parse(b.id), amount: common.amount }]
     : z
         .array(z.object({ id: label, amount: payment }))
-        .min(1)
+        .min(isAllocation ? 1 : 0)
         .max(100)
         .parse(b.allocations);
-  const company = ocean ? "" : label.parse(b.company);
+  const company = ocean ? "" : label.parse(transfer?.company ?? b.company);
+  const available = transfer
+    ? cents(transfer.unallocated)
+    : cents(common.amount);
+  const key = transfer ? label.parse(b.key) : "";
   const signature = JSON.stringify([common, company, allocations]);
-  const prior = (await db.all(kind)).find(
-    (r) => r.reference === common.reference,
-  );
+  if (transfer) {
+    const previous = await db.get("remittanceOps", key);
+    if (previous) {
+      if (previous.transfer !== transfer.id || previous.signature !== signature)
+        reject("分摊请求已用于其他操作 / Allocation key already used");
+      return transfer;
+    }
+  }
+  const prior =
+    !transfer &&
+    (await db.all(kind)).find((r) => r.reference === common.reference);
   if (prior) {
     if (prior.signature !== signature) reject("付款参考号已用于其他流水");
     return prior;
@@ -234,7 +310,7 @@ export async function financeAction(
       throw new TradeFieldError("分摊重复或超过汇款金额", "bill" + index);
     selected.add(a.id);
     runningCents += cents(a.amount);
-    if (runningCents > cents(common.amount))
+    if (runningCents > available)
       throw new TradeFieldError("分摊重复或超过汇款金额", "part" + index);
     const parent = ocean ? "freights" : "bills",
       r = await must(db, parent, a.id);
@@ -252,6 +328,22 @@ export async function financeAction(
       );
     handler = r.handler;
     await db.put(parent, { ...r, paid: paid / 100 });
+  }
+  if (transfer) {
+    await db.put("remittanceOps", {
+      id: key,
+      transfer: transfer.id,
+      signature,
+    });
+    return db.put(kind, {
+      ...transfer,
+      allocations: [...transfer.allocations, ...allocations],
+      unallocated: (available - runningCents) / 100,
+      allocationHistory: [
+        ...(transfer.allocationHistory || []),
+        { by, at, allocations },
+      ],
+    });
   }
   return db.put(kind, {
     id: uid(ocean ? "FP" : "REM"),

@@ -3,6 +3,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { TradeForm, type Field, type Entry, type Execute } from "./trade-forms";
 import { Attachment, options, currencies } from "./trade-finance";
 import { businessDay as today } from "./clock";
+import { parseQuickEntry } from "../server/quick-entry-parser";
+import "./task-board.css";
 type Props = { user: Entry; data: Record<string, Entry[]>; run: Execute };
 const taskStatuses = (T: Translate): [string, string][] => [
   ["open", T("待办", "Open")],
@@ -28,7 +30,7 @@ function taskFields(
       key: "due",
       label: T("截止日期", "Due date"),
       type: "date",
-      value: t.due || today(),
+      value: t.due ?? today(),
     },
     {
       key: "customer",
@@ -49,109 +51,206 @@ function taskFields(
     { key: "notes", label: T("备注", "Notes"), value: t.notes, optional: true },
   ];
 }
-export function TaskPanel({ data, user, run }: Props) {
+export function NewTask({
+  data,
+  user,
+  run,
+  customer,
+  onSaved,
+}: Props & { customer?: string; onSaved: () => void }) {
   const T = useTradeLanguage();
-  const statuses = taskStatuses(T);
-  const [filter, setFilter] = useState("all");
-  const rows = (data.tasks || []).filter(
-    (t) =>
-      filter === "all" ||
-      (filter === "mine"
-        ? t.assignee === user.id
-        : filter === "overdue"
-          ? t.overdue
-          : t.status === filter),
-  );
   return (
-    <section className="card trade-panel">
-      <details>
-        <summary>
-          {T("跟进任务 · ", "Follow-up tasks · ")}
-          {(data.tasks || []).length}
-        </summary>
-        <details>
-          <summary>{T("新建任务", "New task")}</summary>
-          <TradeForm
-            title={T("任务内容", "Task details")}
-            fields={taskFields(data, user, {}, T)}
-            save={(v) => run("task-save", v)}
-          />
-        </details>
+    <TradeForm
+      title={T("任务内容", "Task details")}
+      fields={taskFields(data, user, { customer }, T)}
+      save={async (v) => {
+        await run("task-save", v);
+        onSaved();
+      }}
+    />
+  );
+}
+export function TaskPanel({
+  data,
+  user,
+  run,
+  onNew,
+}: Props & { onNew: () => void }) {
+  const T = useTradeLanguage(),
+    statuses = taskStatuses(T);
+  const [filter, setFilter] = useState("all"),
+    [query, setQuery] = useState(""),
+    [editing, setEditing] = useState("");
+  const name = (id: string) =>
+    data.tradeStaff?.find((s) => s.id === id)?.name || id;
+  const customer = (id: string) =>
+    data.customers?.find((c) => c.id === id)?.name || id;
+  const rows = (data.tasks || [])
+    .filter((t) => {
+      const match =
+        filter === "all" ||
+        (filter === "mine" && t.assignee === user.id) ||
+        (filter === "team" && t.visibility === "team") ||
+        (filter === "overdue" && t.overdue) ||
+        filter === t.status;
+      return (
+        match &&
+        [t.title, t.notes, name(t.assignee), customer(t.customer), t.id].some(
+          (v) =>
+            String(v || "")
+              .toLowerCase()
+              .includes(query.trim().toLowerCase()),
+        )
+      );
+    })
+    .sort(
+      (a, b) =>
+        Number(a.status === "completed") - Number(b.status === "completed") ||
+        String(a.due).localeCompare(String(b.due)),
+    );
+  return (
+    <section className="card trade-panel task-board">
+      <div className="ledger-heading">
+        <h2>{T("跟进任务", "Follow-up tasks")}</h2>
+        <button className="btn primary" onClick={onNew}>
+          {T("新建任务", "New task")}
+        </button>
+      </div>
+      <div className="task-filters">
         <label>
-          {T("任务筛选", "Filter tasks")}{" "}
+          {T("搜索任务", "Search tasks")}
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder={T("任务、客户或负责人", "Task, customer or assignee")}
+          />
+        </label>
+        <label>
+          {T("任务筛选", "Filter tasks")}
           <select value={filter} onChange={(e) => setFilter(e.target.value)}>
             {[
               ["all", T("全部", "All")],
               ["mine", T("分派给我", "Assigned to me")],
+              ["team", T("团队共享", "Shared with team")],
               ["overdue", T("逾期", "Overdue")],
               ...statuses,
             ].map(([v, l]) => (
-              <option value={v} key={v}>
+              <option key={v} value={v}>
                 {l}
               </option>
             ))}
           </select>
         </label>
-        {rows.length === 0 && (
-          <p className="trade-empty" role="status">
-            {filter === "all"
-              ? T("当前可见范围内没有任务。", "There are no tasks in your scope.")
-              : T("没有符合筛选条件的任务。", "No tasks match this filter.")}
-          </p>
-        )}
-        {rows.map((t) => (
-          <details key={t.id}>
-            <summary>
-              {t.title} ·{" "}
-              {data.tradeStaff?.find((s) => s.id === t.assignee)?.name ||
-                t.assignee}{" "}
-              · {t.due} · {statuses.find(([s]) => s === t.status)?.[1]}{" "}
-              {t.overdue && T("逾期", "Overdue")}
-            </summary>
-            <p>{t.notes}</p>
-            {[t.creator, t.assignee].includes(user.id) ||
-            user.role !== "sales" ? (
-              <>
-                <TradeForm
-                  title={T("任务状态", "Task status")}
-                  fields={[
-                    {
-                      key: "status",
-                      label: T("状态", "Status"),
-                      choices: statuses,
-                      value: t.status,
-                    },
-                  ]}
-                  save={(v) => run("task-status", { ...v, id: t.id })}
-                />
-                <details>
-                  <summary>{T("编辑与改派", "Edit or reassign")}</summary>
-                  <TradeForm
-                    title={T("编辑任务", "Edit task")}
-                    fields={taskFields(data, user, t, T)}
-                    save={(v) => run("task-save", { ...v, id: t.id })}
-                  />
-                </details>
-                <Attachment kind="tasks" row={t} run={run} />
-              </>
-            ) : (
-              t.attachment && (
-                <a href={"/api/v1/trade/tasks/" + t.id + "/file"}>
-                  {t.attachment.name}
-                </a>
-              )
+      </div>
+      {!rows.length && (
+        <p className="trade-empty" role="status">
+          {query || filter !== "all"
+            ? T("没有符合筛选条件的任务。", "No tasks match these filters.")
+            : T(
+                "当前可见范围内没有任务。",
+                "There are no tasks in your scope.",
+              )}
+        </p>
+      )}
+      {rows.map((t) => {
+        const canEdit =
+          [t.creator, t.assignee].includes(user.id) || user.role !== "sales";
+        return (
+          <article className="task-record" key={t.id}>
+            <div className="task-line">
+              <div>
+                <strong>{t.title}</strong>
+                <span>
+                  {[name(t.assignee), customer(t.customer), t.due]
+                    .filter(Boolean)
+                    .join(" · ")}
+                </span>
+              </div>
+              <span
+                className={
+                  "badge " +
+                  (t.overdue
+                    ? "rejected"
+                    : t.status === "completed"
+                      ? "approved"
+                      : "pending")
+                }
+              >
+                {statuses.find(([v]) => v === t.status)?.[1]}
+                {t.overdue && T(" · 逾期", " · Overdue")}
+              </span>
+              <button
+                className="btn"
+                aria-expanded={editing === t.id}
+                onClick={() => setEditing(editing === t.id ? "" : t.id)}
+              >
+                {editing === t.id
+                  ? T("收起", "Close")
+                  : canEdit
+                    ? T("编辑与改派", "Edit or reassign")
+                    : T("查看详情", "View details")}
+              </button>
+            </div>
+            {editing === t.id && (
+              <div>
+                {canEdit ? (
+                  <>
+                    <TradeForm
+                      title={T("编辑任务", "Edit task")}
+                      fields={[
+                        ...taskFields(data, user, t, T),
+                        {
+                          key: "status",
+                          label: T("状态", "Status"),
+                          choices: statuses,
+                          value: t.status,
+                        },
+                      ]}
+                      save={(v) => run("task-save", { ...v, id: t.id })}
+                    />
+                    <Attachment kind="tasks" row={t} run={run} />
+                  </>
+                ) : (
+                  <>
+                    <p>{t.notes}</p>
+                    {(t.attachments?.length
+                      ? t.attachments
+                      : t.attachment
+                        ? [t.attachment]
+                        : []
+                    ).map((f: Entry) => (
+                      <a
+                        key={f.id || f.name}
+                        href={
+                          "/api/v1/trade/tasks/" +
+                          t.id +
+                          "/file" +
+                          (f.id ? "?fileId=" + encodeURIComponent(f.id) : "")
+                        }
+                      >
+                        {f.name}
+                      </a>
+                    ))}
+                  </>
+                )}
+              </div>
             )}
-          </details>
-        ))}
-      </details>
-      <QuickEntry user={user} data={data} run={run} />
+          </article>
+        );
+      })}
     </section>
   );
 }
-function QuickEntry({ data, user, run }: Props) {
+export function QuickEntry({
+  data,
+  user,
+  run,
+  order,
+}: Props & { order?: Entry }) {
   const T = useTradeLanguage();
   const [raw, setRaw] = useState(""),
-    [kind, setKind] = useState("task"),
+    [kind, setKind] = useState(order ? "receipt" : "task"),
     [draft, setDraft] = useState<Entry | null>(null),
     [message, setMessage] = useState<[string, string] | null>(null),
     [listening, setListening] = useState(false);
@@ -220,12 +319,29 @@ function QuickEntry({ data, user, run }: Props) {
   };
   const prepare = () => {
     stop();
-    const date = raw.match(/\d{4}-\d{2}-\d{2}/)?.[0] || today();
-    const o = data.orders?.find((o) =>
+    const parsed = parseQuickEntry(raw, today());
+    const deposit = /定金|订金|预付款|deposit|down payment/i.test(raw);
+    const balance = /尾款|余款|balance/i.test(raw);
+    const mentioned = data.orders?.filter((o) =>
       [o.id, o.piNumber, o.poNumber, o.invoiceNumber].some(
-        (k) => k && raw.includes(k),
+        (k) =>
+          k &&
+          new RegExp(
+            "(?<![A-Za-z0-9_-])" +
+              String(k).replace(/[.*+?^\x24{}()|[\]\\]/g, "\\$&") +
+              "(?![A-Za-z0-9_-])",
+            "i",
+          ).test(raw),
       ),
     );
+    const o = order || (mentioned?.length === 1 ? mentioned[0] : undefined);
+    if (order && mentioned?.some((record) => record.id !== order.id)) {
+      setMessage([
+        "原文包含其他订单，请核对订单编号。",
+        "The entry mentions a different order. Check its identifier.",
+      ]);
+      return;
+    }
     const customer = data.customers?.find((c) =>
       [c.id, c.name, c.en].some((k) => k && raw.includes(k)),
     );
@@ -236,14 +352,15 @@ function QuickEntry({ data, user, run }: Props) {
     setDraft({
       title: raw.slice(0, 200),
       notes: raw,
-      due: date,
-      customer: customer?.id || "",
+      due: parsed.date,
+      parsedCurrency: parsed.currency,
+      collectionKind:
+        deposit === balance ? "" : deposit ? "deposit" : "balance",
+      customer: order?.customer || customer?.id || "",
       name: company,
       en: company,
       email: raw.match(/[\w.+-]+@[\w.-]+\.[a-z]+/i)?.[0],
-      amount: raw.match(
-        /(?:USD|CNY|金额|收款|定金|尾款|[$¥￥])\s*[:：]?\s*(\d+(?:\.\d{1,2})?)/i,
-      )?.[1],
+      amount: parsed.amount,
       order: o?.id,
       transaction: raw.match(
         /(?:流水号|交易号|reference)[:：\s]+([\w-]+)/i,
@@ -253,7 +370,7 @@ function QuickEntry({ data, user, run }: Props) {
     setMessage(null);
   };
   const openOrders = (data.orders || []).filter(
-    (o) => o.status === "confirmed",
+    (o) => o.status === "confirmed" && (!order || o.id === order.id),
   );
   const releasable = openOrders.filter(
     (o) => !o.released && o.paid >= Math.round(o.total * o.depositPct) / 100,
@@ -310,13 +427,19 @@ function QuickEntry({ data, user, run }: Props) {
           type: "number",
         },
         {
+          key: "currency",
+          label: T("收款币种", "Receipt currency"),
+          choices: currencies,
+          value: draft.parsedCurrency,
+        },
+        {
           key: "collectionKind",
           label: T("款项性质", "Payment type"),
           choices: [
             ["deposit", T("定金", "Deposit")],
             ["balance", T("尾款", "Balance")],
           ],
-          value: /尾款|balance/i.test(raw) ? "balance" : "deposit",
+          value: draft.collectionKind,
         },
         {
           key: "transaction",
@@ -337,6 +460,10 @@ function QuickEntry({ data, user, run }: Props) {
           key: "line",
           label: T("订单／商品", "Order / product"),
           choices: lineOptions(kind),
+          value:
+            order && lineOptions(kind).length === 1
+              ? lineOptions(kind)[0][0]
+              : "",
         },
         { key: "qty", label: T("本批数量", "Batch quantity"), type: "number" },
         ...(kind === "ship"
@@ -366,7 +493,9 @@ function QuickEntry({ data, user, run }: Props) {
           key: "id",
           label: T("待签收批次", "Shipment awaiting delivery"),
           choices: options(
-            (data.shipments || []).filter((s) => !s.delivered),
+            (data.shipments || []).filter(
+              (s) => !s.delivered && (!order || s.order === order.id),
+            ),
             "tracking",
           ),
         },
@@ -400,6 +529,15 @@ function QuickEntry({ data, user, run }: Props) {
           english: "Select an order.",
           field: "order",
         });
+      if (v.currency !== o.currency)
+        throw Object.assign(
+          Error("收款币种与订单不一致，请核对原文或选择匹配订单。"),
+          {
+            english:
+              "The receipt currency must match the order. Review the original text and selected order.",
+            field: "currency",
+          },
+        );
       await run("receipt-create", {
         ...v,
         key: draft.key,
@@ -432,10 +570,13 @@ function QuickEntry({ data, user, run }: Props) {
     setMessage(["已保存", "Saved"]);
   }
   return (
-    <details>
-      <summary>
-        {T("文字／语音快速录入", "Quick entry by text or voice")}
-      </summary>
+    <div className="quick-entry trade-panel">
+      {order && (
+        <p>
+          <strong>{T("当前订单", "Current order")}</strong> ·{" "}
+          {order.piNumber || order.id} · {order.currency}
+        </p>
+      )}
       <label>
         {T("记录类型", "Record type")}{" "}
         <select
@@ -445,7 +586,7 @@ function QuickEntry({ data, user, run }: Props) {
         >
           {[
             ["task", T("跟进任务", "Follow-up task")],
-            ["customer", T("新客户", "New customer")],
+            ...(!order ? [["customer", T("新客户", "New customer")]] : []),
             ["receipt", T("回款线索", "Receipt lead")],
             ...(user.role === "manager"
               ? [
@@ -493,6 +634,21 @@ function QuickEntry({ data, user, run }: Props) {
         </div>
       ) : (
         <div ref={draftRegion}>
+          <div className="quick-original">
+            <strong>{T("录入原文", "Original entry")}</strong>
+            <p>{raw}</p>
+          </div>
+          {!draft.due && (
+            <p>{T("请选择准确日期。", "Choose the exact date.")}</p>
+          )}
+          {kind === "receipt" && (!draft.amount || !draft.parsedCurrency) && (
+            <p>
+              {T(
+                "请依据原文核对收款金额与币种。",
+                "Check the receipt amount and currency against the original entry.",
+              )}
+            </p>
+          )}
           <TradeForm
             title={T("核对草稿", "Review draft")}
             fields={fields()}
@@ -505,6 +661,6 @@ function QuickEntry({ data, user, run }: Props) {
         </div>
       )}
       <span role="status">{message && T(...message)}</span>
-    </details>
+    </div>
   );
 }

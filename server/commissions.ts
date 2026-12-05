@@ -91,6 +91,9 @@ export async function commissionRows(db: Store, u: User) {
     rows.push({
       id: o.id,
       customer: o.customer,
+      customerName: o.customerSnapshot?.name || customer.name || o.customer,
+      customerNameEn: o.customerSnapshot?.en || customer.en,
+      orderDate: o.confirmedAt || o.createdAt,
       salesperson,
       pi: o.piNumber,
       po: o.poNumber,
@@ -197,10 +200,48 @@ export async function salesWorkbook(db: Store, u: User, selected: string[]) {
     throw new ForbiddenException();
   const scoped = rows.filter((r) => selected.includes(r.salesperson)),
     entries = await db.all("paymentEntries");
-  const verified = (await db.all("receipts")).filter(
-    (r) => r.status === "verified",
+  const receiptRecords = new Map(
+    (await db.all("receipts")).map((receipt) => [receipt.id, receipt]),
   );
+  const staff = await db.client.query<{ id: string; name: string }>(
+    "SELECT id,name FROM users WHERE id = ANY($1::text[])",
+    [selected],
+  );
+  const names = new Map(staff.rows.map((person) => [person.id, person.name]));
+  const byOrder = new Map<string, RecordData[]>();
+  for (const entry of entries) {
+    const movements = byOrder.get(entry.order) || [];
+    movements.push(entry);
+    byOrder.set(entry.order, movements);
+  }
+  // The opening balance bridges earlier allocations which predate movement records.
+  // A reversed receipt contributes zero to its final balance, even when its original allocations survive.
+  const finalByOrder = new Map<string, Map<string, number>>();
+  for (const receipt of receiptRecords.values()) {
+    if (receipt.status !== "verified") continue;
+    for (const a of receipt.allocations || []) {
+      const balances = finalByOrder.get(a.order) || new Map<string, number>();
+      balances.set(
+        receipt.id,
+        (balances.get(receipt.id) || 0) + cents(a.amount),
+      );
+      finalByOrder.set(a.order, balances);
+    }
+  }
   const book = new ExcelJS.Workbook();
+  const summary = book.addWorksheet("销售汇总");
+  summary.addRow([
+    "销售",
+    "币种",
+    "订单数",
+    "订单金额",
+    "已核实回款",
+    "总提成",
+    "已释放",
+    "已发放",
+    "当前可发",
+    "待核对",
+  ]);
   for (const currency of ["CNY", "USD"]) {
     const orders = book.addWorksheet(currency + " 订单"),
       receipts = book.addWorksheet(currency + " 回款"),
@@ -214,8 +255,19 @@ export async function salesWorkbook(db: Store, u: User, selected: string[]) {
       "发票",
       "订单金额",
       "已核实回款",
+      "客户",
+      "订单日期",
     ]);
-    receipts.addRow(["销售", "订单", "流水", "操作", "日期", "核销金额"]);
+    receipts.addRow([
+      "销售",
+      "订单",
+      "流水",
+      "操作",
+      "日期",
+      "核销金额",
+      "客户",
+      "银行参考号",
+    ]);
     commissions.addRow([
       "销售",
       "订单",
@@ -226,20 +278,45 @@ export async function salesWorkbook(db: Store, u: User, selected: string[]) {
       "已发",
       "可发",
       "待核对",
+      "客户",
     ]);
-    paid.addRow(["销售", "订单", "参考号", "日期", "金额"]);
-    for (const r of scoped.filter((r) => r.currency === currency)) {
+    paid.addRow(["销售", "订单", "参考号", "日期", "金额", "客户"]);
+    const currencyRows = scoped.filter((row) => row.currency === currency);
+    for (const person of new Set(currencyRows.map((row) => row.salesperson))) {
+      const group = currencyRows.filter((row) => row.salesperson === person);
+      summary.addRow([
+        names.get(person) || person,
+        currency,
+        group.length,
+        ...[
+          "orderTotal",
+          "collected",
+          "due",
+          "earned",
+          "paid",
+          "payable",
+          "overpaid",
+        ].map(
+          (field) =>
+            group.reduce((sum, row) => sum + cents(row[field]), 0) / 100,
+        ),
+      ]);
+    }
+    for (const r of currencyRows) {
+      const name = names.get(r.salesperson) || r.salesperson;
       orders.addRow([
-        r.salesperson,
+        name,
         r.id,
         r.pi,
         r.po,
         r.invoice,
         r.orderTotal,
         r.collected,
+        r.customerName,
+        r.orderDate,
       ]);
       commissions.addRow([
-        r.salesperson,
+        name,
         r.id,
         r.category || "未设置",
         r.rate,
@@ -248,43 +325,56 @@ export async function salesWorkbook(db: Store, u: User, selected: string[]) {
         r.paid,
         r.payable,
         r.overpaid,
+        r.customerName,
       ]);
-      const orderEntries = entries.filter((e) => e.order === r.id);
-      for (const e of orderEntries)
+      const movements = byOrder.get(r.id) || [];
+      const opening = new Map(finalByOrder.get(r.id));
+      for (const entry of movements) {
+        opening.set(
+          entry.receipt,
+          (opening.get(entry.receipt) || 0) - cents(entry.amount),
+        );
+      }
+      for (const [receiptId, amount] of opening) {
+        if (!amount) continue;
+        const receipt = receiptRecords.get(receiptId);
         receipts.addRow([
-          r.salesperson,
+          name,
+          r.id,
+          receiptId,
+          "历史核销余额",
+          receipt?.receivedAt || receipt?.verifiedAt || receipt?.at,
+          amount / 100,
+          r.customerName,
+          receipt?.transaction,
+        ]);
+      }
+      for (const e of movements) {
+        receipts.addRow([
+          name,
           r.id,
           e.receipt,
           e.action,
           e.at,
           e.amount,
+          r.customerName,
+          receiptRecords.get(e.receipt)?.transaction,
         ]);
-      // Older verified allocations can predate the append-only payment ledger.
-      for (const receipt of verified) {
-        const allocation = receipt.allocations?.find(
-          (a: any) => a.order === r.id,
-        );
-        if (!allocation) continue;
-        const tracked = orderEntries
-          .filter((e) => e.receipt === receipt.id)
-          .reduce((n, e) => n + cents(e.amount), 0);
-        const opening = cents(allocation.amount) - tracked;
-        if (opening)
-          receipts.addRow([
-            r.salesperson,
-            r.id,
-            receipt.id,
-            "历史核销余额",
-            receipt.receivedAt || receipt.at,
-            opening / 100,
-          ]);
       }
       for (const p of r.payouts)
-        paid.addRow([r.salesperson, r.id, p.reference, p.date, p.amount]);
+        paid.addRow([
+          name,
+          r.id,
+          p.reference,
+          p.date,
+          p.amount,
+          r.customerName,
+        ]);
     }
   }
   book.eachSheet((sheet) => {
     sheet.getRow(1).font = { bold: true };
+    sheet.views = [{ state: "frozen", ySplit: 1 }];
     sheet.columns.forEach((c) => (c.width = 22));
   });
   return Buffer.from(await book.xlsx.writeBuffer());

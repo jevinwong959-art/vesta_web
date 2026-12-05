@@ -79,7 +79,7 @@ export function calculateQuoteLine(
   ];
   if (
     required.some(
-      (value) => value === "" || !Number.isFinite(+value) || +value < 0,
+      (value) => value.trim() === "" || !Number.isFinite(+value) || +value < 0,
     )
   )
     return null;
@@ -107,64 +107,88 @@ export function calculateQuoteLine(
     return null;
   if (
     line.currency === "CNY" &&
-    (!(+line.exchange > 0) || line.tax === "" || !(+line.tax >= 0))
+    (!(+line.exchange > 0) || line.tax.trim() === "" || !(+line.tax >= 0))
   )
     return null;
   if (
     [line.dutyRate, line.consolidation, line.profit, margin].some(
-      (value) => !Number.isFinite(+value) || +value < 0,
+      (value) =>
+        value !== "" &&
+        (value.trim() === "" || !Number.isFinite(+value) || +value < 0),
     )
   )
     return null;
   if (+margin >= 100 || +settings.dutyBasis > 100) return null;
 
-  const cartons =
-    (+settings.capacity * 1e6) / (+line.length * +line.width * +line.height);
+  const boxCbm = new Decimal(line.length)
+    .times(line.width)
+    .times(line.height)
+    .div(1e6);
+  const cartons = new Decimal(settings.capacity).div(boxCbm);
+  const perCarton = (value: string) =>
+    new Decimal(value).times(boxCbm).div(settings.capacity);
   const fob =
-    +line.supplierPrice /
-    (line.currency === "CNY" ? +line.exchange * (1 + +line.tax / 100) : 1);
-  const port = +settings.port / cartons;
+    line.currency === "CNY"
+      ? new Decimal(line.supplierPrice)
+          .div(line.exchange)
+          .div(new Decimal(line.tax).div(100).plus(1))
+      : new Decimal(line.supplierPrice);
+  const port = perCarton(settings.port);
   const consolidation =
     line.consolidation === ""
-      ? +settings.consolidation / cartons
-      : +line.consolidation;
-  const freight = +settings.freight / cartons;
-  const duty =
-    fob *
-    (+settings.dutyBasis / 100) *
-    (+(line.dutyRate || settings.dutyRate) / 100);
-  const landed = fob + port + consolidation + freight + duty;
+      ? perCarton(settings.consolidation)
+      : new Decimal(line.consolidation);
+  const freight = perCarton(settings.freight);
+  const duty = fob
+    .times(settings.dutyBasis)
+    .times(line.dutyRate || settings.dutyRate)
+    .div(10000);
+  const landed = fob.plus(port).plus(consolidation).plus(freight).plus(duty);
   const profit =
     line.profit !== ""
-      ? +line.profit
+      ? new Decimal(line.profit)
       : margin !== ""
-        ? landed / (1 - +margin / 100) - landed
-        : +settings.profitPerContainer / cartons;
-  const unitPrice = landed + profit;
-  const unitCents = Math.round((unitPrice + Number.EPSILON) * 100);
-  const totalCents = unitCents * +line.quantity;
-  if (
-    !Number.isFinite(cartons) ||
-    cartons <= 0 ||
-    !Number.isSafeInteger(totalCents)
-  )
+        ? landed.times(margin).div(new Decimal(100).minus(margin))
+        : perCarton(settings.profitPerContainer);
+  const unitPrice = landed.plus(profit);
+  const unitCents = unitPrice
+    .times(100)
+    .toDecimalPlaces(0, Decimal.ROUND_HALF_UP);
+  const totalCents = unitCents.times(line.quantity).toNumber();
+  if (!Number.isFinite(cartons.toNumber()) || !Number.isSafeInteger(totalCents))
     return null;
   return {
-    cartons,
-    cbm: (+settings.capacity / cartons) * +line.quantity,
-    fob,
-    port,
-    consolidation,
-    freight,
-    duty,
-    landed,
-    profit,
-    profitTotal: profit * +line.quantity,
-    profitContainer: profit * cartons,
-    unitPrice,
-    rawTotal: unitPrice * +line.quantity,
-    customerUnit: unitCents / 100,
+    cartons: cartons.toNumber(),
+    cbm: boxCbm.times(line.quantity).toNumber(),
+    fob: fob.toNumber(),
+    port: port.toNumber(),
+    consolidation: consolidation.toNumber(),
+    freight: freight.toNumber(),
+    duty: duty.toNumber(),
+    landed: landed.toNumber(),
+    profit: profit.toNumber(),
+    profitTotal: profit.times(line.quantity).toNumber(),
+    profitContainer: profit.times(cartons).toNumber(),
+    unitPrice: unitPrice.toNumber(),
+    rawTotal: unitPrice.times(line.quantity).toNumber(),
+    customerUnit: unitCents.div(100).toNumber(),
     customerTotal: totalCents / 100,
     totalCents,
   };
+}
+
+export function pricingBasis(quote: Record<string, any>) {
+  return JSON.stringify([
+    quote.currency,
+    quote.freight || 0,
+    quote.fees || 0,
+    quote.discount || 0,
+    quote.containerPricingStamp || "",
+    quote.items.map((i: Record<string, any>) => [
+      i.product,
+      i.qty,
+      i.unit,
+      i.price,
+    ]),
+  ]);
 }

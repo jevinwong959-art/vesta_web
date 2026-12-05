@@ -233,6 +233,8 @@ export function Customers({
   onOrder,
   onImport,
   openCustomer,
+  onNewTask,
+  newTaskLabel,
 }: {
   data: Data;
   user: any;
@@ -241,6 +243,8 @@ export function Customers({
   onOrder: (o: Row, scope?: Row[]) => void;
   onImport: () => void;
   openCustomer?: string;
+  onNewTask: (c: Row) => void;
+  newTaskLabel: string;
 }) {
   const [query, setQuery] = useState(""),
     [status, setStatus] = useState("all"),
@@ -649,6 +653,15 @@ export function Customers({
                 }}
               >
                 编辑资料
+              </button>
+              <button
+                className="btn"
+                onClick={() => {
+                  setSelected(null);
+                  onNewTask(c);
+                }}
+              >
+                {newTaskLabel}
               </button>
               <button
                 className="btn primary"

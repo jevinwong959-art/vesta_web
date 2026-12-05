@@ -3896,3 +3896,268 @@
   border-top: 0;
   margin-top: 0;
 }
+
+.finance-balances article {
+  display: flex;
+  align-items: baseline;
+  gap: 1rem;
+  flex-wrap: wrap;
+  padding-block: 0.65rem;
+  border-bottom: 1px solid var(--line);
+}
+.finance-balances {
+  margin-bottom: 1.5rem;
+}
+.finance-balances dl,
+.finance-detail-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(6rem, 1fr));
+  gap: 0.6rem 1rem;
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.finance-balances article > dl {
+  flex: 1 1 28rem;
+}
+.finance-balances dt,
+.finance-detail-grid dt {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+.finance-balances dd,
+.finance-detail-grid dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.finance-detail-grid {
+  margin-block: 0.8rem;
+}
+.finance-allocations dl {
+  max-width: 32rem;
+}
+.finance-allocations dl > div {
+  display: flex;
+  justify-content: space-between;
+  gap: 1rem;
+  border-bottom: 1px solid var(--line);
+  padding-block: 0.3rem;
+}
+.finance-allocations dt {
+  overflow-wrap: anywhere;
+}
+.finance-allocations dd {
+  margin: 0;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.commission-tools,
+.commission-tools label,
+.member-line,
+.payout-history article {
+  display: grid;
+  gap: 0.35rem;
+}
+.commission-tools {
+  grid-template-columns: minmax(12rem, 2fr) minmax(9rem, 1fr) auto;
+  align-items: end;
+  gap: 0.75rem;
+  margin: 0.8rem 0;
+}
+.commission-tools input,
+.commission-tools select,
+.member-line > *,
+.commission-line > * {
+  min-width: 0;
+}
+.commission-tools label,
+.commission-tools > span,
+.member-line small,
+.payout-history small {
+  font-size: var(--text-ui);
+  color: var(--muted);
+}
+.commission-tools > span {
+  align-self: center;
+}
+.commission-columns,
+.commission-line {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1.05fr) minmax(
+      0,
+      1fr
+    ) minmax(0, 1fr) minmax(0, 1.05fr) 6rem;
+  gap: 0.75rem;
+  align-items: center;
+}
+.commission-columns {
+  color: var(--muted);
+  background: var(--surface-soft);
+  font-size: var(--text-ui);
+  padding: 0.55rem 0.35rem;
+}
+.commission-line small,
+.member-line small,
+.payout-history small {
+  display: block;
+}
+.commission-line > div,
+.payout-history article,
+.member-line > div {
+  overflow-wrap: anywhere;
+}
+.commission-line .ledger-warning {
+  color: var(--status-warning-ink);
+}
+.commission-record,
+.payout-history article,
+.access-member {
+  padding: 0.65rem 0.35rem;
+  border-bottom: 1px solid var(--line);
+}
+.payout-history article {
+  grid-template-columns: 2fr 1.5fr 1fr;
+  align-items: center;
+}
+.member-line {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.6fr) minmax(
+      0,
+      1.3fr
+    ) minmax(0, 1.3fr);
+  align-items: center;
+  gap: 0.75rem;
+}
+.member-line .ledger-actions {
+  justify-content: end;
+}
+.member-access {
+  margin-block: 1rem;
+}
+.member-access .trade-form {
+  padding: 0.75rem;
+  background: var(--surface-soft);
+}
+@media (max-width: 760px) {
+  .commission-columns {
+    display: none;
+  }
+  .commission-line,
+  .member-line {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+    gap: 0.4rem 0.75rem;
+  }
+  .commission-line .btn {
+    grid-column: 1/-1;
+  }
+  .member-line .ledger-actions {
+    justify-content: start;
+  }
+  .commission-tools {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+  }
+  .payout-history article {
+    grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
+  }
+}
+
+.quote-costing {
+  margin: 0 0 1.25rem;
+  padding: 0;
+}
+.quote-costing > summary {
+  font-size: 1.075rem;
+}
+.quote-costing .trade-form {
+  padding: 0;
+}
+.quote-costing .trade-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr));
+}
+.quote-cost-line {
+  border-top: 1px solid var(--line);
+  padding-block: 0.9rem;
+}
+.quote-cost-line h4,
+.quote-cost-line p {
+  margin-block: 0.3rem;
+}
+.quote-cost-line > details {
+  margin-block: 0.4rem;
+}
+.quote-costing .quote-comparison {
+  min-width: 0;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+.quote-costing .quote-comparison :is(th, td) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.quote-costing .quote-comparison :is(th, td):not(:first-child) {
+  text-align: right;
+}
+
+.commission-mobile-label {
+  display: none;
+}
+@media (max-width: 760px) {
+  .commission-mobile-label {
+    display: inline;
+  }
+  .commission-line .commission-settled {
+    display: none;
+  }
+}
+
+@media (max-width: 580px) {
+  .quote-costing .quote-comparison thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .quote-costing .quote-comparison,
+  .quote-costing .quote-comparison tbody {
+    display: block;
+  }
+  .quote-costing .quote-comparison tbody tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border-top: 1px solid var(--line);
+  }
+  .quote-costing .quote-comparison th[scope="row"] {
+    grid-column: 1 / -1;
+    text-align: left;
+  }
+  .quote-costing .quote-comparison td[data-label] {
+    text-align: left;
+    padding: 0.35rem;
+    overflow-wrap: normal;
+  }
+  .quote-costing .quote-comparison td::before {
+    content: attr(data-label);
+    display: block;
+    font-size: 0.78rem;
+    color: var(--muted);
+  }
+}
+
+.quote-costing .quote-include {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 0.45rem;
+  width: fit-content;
+}
+.quote-costing .quote-include input[type="checkbox"] {
+  margin: 0;
+  width: 1rem;
+  height: 1rem;
+  flex: none;
+}
+.modal-actions[hidden] {
+  display: none;
+}
+.quote-pending small {
+  flex: 1 1 100%;
+}

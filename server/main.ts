@@ -351,6 +351,7 @@ class Api {
   @Get("trade/:kind/:id/file") async tradeDownload(
     @Param("kind") kind: string,
     @Param("id") id: string,
+    @Query("fileId") fileId: string | undefined,
     @Req() req: Request,
     @Res() res: Response,
   ) {
@@ -358,15 +359,23 @@ class Api {
     const { privateFile, financialKinds } = await import("./trade-finance");
     if (kind === "tasks") {
       const { taskFile } = await import("./tasks");
-      const file = await read((db) => taskFile(db, u, id));
+      const file = await read((db) => taskFile(db, u, id, fileId));
       res.setHeader("Cache-Control", "no-store");
-      res.attachment("task.pdf").send(Buffer.from(file.content, "base64"));
+      res
+        .attachment(file.name || "task.pdf")
+        .type("application/pdf")
+        .send(Buffer.from(file.content, "base64"));
       return;
     }
     if (!financialKinds.includes(kind)) throw new ForbiddenException();
-    const file = await read((db) => privateFile(db, u, kind, id));
+    const file = await read((db) =>
+      privateFile(db, u, kind, id, undefined, fileId),
+    );
     res.setHeader("Cache-Control", "no-store");
-    res.attachment("attachment.pdf").send(Buffer.from(file.content, "base64"));
+    res
+      .attachment(file.name || "attachment.pdf")
+      .type("application/pdf")
+      .send(Buffer.from(file.content, "base64"));
   }
   @Get("quotes/:id/pricing/:product") async internalPricing(
     @Param("id") id: string,
@@ -595,7 +604,14 @@ class Api {
       const access = await rights(db, u);
       if (
         section &&
-        !["settings", "customers", "finance", "commissions"].includes(section)
+        ![
+          "settings",
+          "customers",
+          "tasks",
+          "task-entry",
+          "finance",
+          "commissions",
+        ].includes(section)
       )
         throw new BadRequestException("Unknown workspace section");
       const includes = (name: string) => !section || section === name;
@@ -603,11 +619,18 @@ class Api {
       if (section !== "settings") {
         const staff = await db.client.query(
           "SELECT id,name FROM users WHERE active AND role<>'customer' AND ($1 OR team=$2 OR id=$3) ORDER BY name",
-          [access.finance || u.role === "owner", u.team, u.id],
+          [
+            u.role === "owner" ||
+              (access.finance &&
+                !["tasks", "task-entry", "customers"].includes(section || "")),
+            u.team,
+            u.id,
+          ],
         );
         data.tradeStaff = staff.rows;
       }
-      if (includes("customers")) data.tasks = await tasks(db, u);
+      if (includes("customers") || section === "tasks")
+        data.tasks = await tasks(db, u);
       if (includes("commissions")) {
         data.commissionSummary = await commissionRows(db, u);
         data.commissionRates = [await commissionRates(db)];
@@ -968,12 +991,26 @@ class Api {
                   ? "部分付款"
                   : "未付";
           return (
+            (!req.query.company || r.company === req.query.company) &&
+            (!req.query.currency || r.currency === req.query.currency) &&
             (!status || paidState === status) &&
             JSON.stringify(r).toLowerCase().includes(q)
           );
         })
       : rows;
-    const csv = businessExport(kind, selected);
+    const allocationLabels = new Map<string, string>();
+    if (kind === "remittances" || kind === "freightPayments") {
+      const linked = await listData(
+        u,
+        kind === "remittances" ? "bills" : "freights",
+      );
+      for (const doc of linked)
+        allocationLabels.set(
+          doc.id,
+          (kind === "remittances" ? doc.invoice : doc.workNo) || doc.id,
+        );
+    }
+    const csv = businessExport(kind, selected, allocationLabels);
     await transaction((db) => db.audit(u.id, "export", kind));
     res.setHeader("Content-Type", "text/csv; charset=utf-8");
     res.setHeader("Content-Disposition", `attachment; filename="${kind}.csv"`);

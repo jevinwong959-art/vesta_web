@@ -26,10 +26,15 @@ export async function tasks(db: Store, u: User) {
       });
   return rows;
 }
-export async function taskFile(db: Store, u: User, id: string) {
+export async function taskFile(
+  db: Store,
+  u: User,
+  id: string,
+  fileId?: string,
+) {
   const t = await must(db, "tasks", id);
   if (!(await visibleTask(db, u, t))) throw new ForbiddenException();
-  return attachedFile(db, "tasks", t);
+  return attachedFile(db, "tasks", t, undefined, fileId);
 }
 export async function taskAction(db: Store, u: User, action: string, b: any) {
   allow(u, ["owner", "manager", "sales"]);
@@ -54,6 +59,7 @@ export async function taskAction(db: Store, u: User, action: string, b: any) {
   const v = z
     .object({
       title: label,
+      status: statuses.optional(),
       assignee: label,
       due: date,
       notes: memo,
@@ -76,11 +82,12 @@ export async function taskAction(db: Store, u: User, action: string, b: any) {
   )
     throw new ForbiddenException("负责人没有该客户权限");
   return db.put("tasks", {
+    ...old,
     ...v,
     id: old?.id || uid("TASK"),
     creator: old?.creator || u.id,
     team: member.team,
-    status: old?.status || "open",
+    status: old ? (v.status ?? old.status) : "open",
     at: businessNow().toISOString(),
   });
 }
